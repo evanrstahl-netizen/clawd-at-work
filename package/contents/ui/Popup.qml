@@ -238,6 +238,7 @@ Item {
                 historyNow: popup.backend ? popup.backend.historyNow : 0
                 historyFailed: popup.backend ? popup.backend.historyFailed : false
                 historyOn: popup.backend ? !popup.backend.historyOff : false
+                usage: popup.backend ? popup.backend.usage.entryOf(sessionRow.sid) : null
                 onToggled: popup.select(sessionRow.sid)
                 onGoClicked: popup.backend.go(sessionRow.sid)
                 onCodeClicked: popup.backend.openInCode(sessionRow.cwd)
@@ -254,6 +255,14 @@ Item {
                 color: Theme.colors.textMuted
                 font.pixelSize: Theme.fonts.secondary
             }
+        }
+
+        // The tokens of each account, under the session list: there while `clawd-status usage` has numbers for an account (not when
+        // usage is switched off, nor before it knows anything)
+        UsageFooter {
+            objectName: "usageFooter"
+            Layout.fillWidth: true
+            segments: popup.backend ? popup.backend.usage.segments : []
         }
 
         // The sessions that ended in the last 24 h: one line, always there while the history is on (so Services stays where it is

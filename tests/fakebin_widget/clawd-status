@@ -5,6 +5,8 @@
 #              of them with subagents and their `agents` list as `clawd-status sessions` gives it (see docs/INTERNALS.md), else an
 #              empty session list (sessions.hang: never answers)
 #   services   $FAKE_WIDGET_DIR/services.json (exit 1 and no output when the file is missing; services.hang: never answers)
+#   usage      $FAKE_WIDGET_DIR/usage.json (exit 1 and no output when the file is missing; usage.hang: never answers; usage.delay, a
+#              number of seconds, makes it answer that late)
 #   history    $FAKE_WIDGET_DIR/history.json (exit 1 and no output when the file is missing; history.hang makes it never answer and
 #              history.delay, a number of seconds, makes it answer that late), with every {{now}}, {{now-90}} or
 #              {{now+5}} in it replaced by the epoch seconds of the moment of the call plus or minus that many, so a test can
@@ -30,6 +32,12 @@ JSON
         [[ -f $FAKE_WIDGET_DIR/services.hang ]] && exec sleep 8     # never answers (see history.hang)
         [[ -f $FAKE_WIDGET_DIR/services.json ]] || exit 1
         cat "$FAKE_WIDGET_DIR/services.json"
+        ;;
+    usage)
+        [[ -f $FAKE_WIDGET_DIR/usage.hang ]] && exec sleep 8         # never answers (see history.hang)
+        [[ -f $FAKE_WIDGET_DIR/usage.delay ]] && sleep "$(< "$FAKE_WIDGET_DIR/usage.delay")"
+        [[ -f $FAKE_WIDGET_DIR/usage.json ]] || exit 1
+        cat "$FAKE_WIDGET_DIR/usage.json"
         ;;
     history)
         [[ -f $FAKE_WIDGET_DIR/history.hang ]] && exec sleep 8       # never answers (long enough for a watchdog test, short enough not to linger)

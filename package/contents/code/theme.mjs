@@ -78,6 +78,8 @@ export const sizes = {
   colProject: 150,
   colAccount: 70,
   colState: 72,   // a session row's state and age
+  colContext: 64, // a session row's context meter ("62% ctx" over a thin bar), between the detail and the state
+  meter: 3,       // the height of that bar
   colTotal: 90,   // a Recently finished row's "25 m in all"
   colEnded: 130,  // and its "ended 2 h 5 m ago"
 };
@@ -93,4 +95,11 @@ export const gaps = {
   medium: 8,      // between buttons
   large: 12,      // between the parts of a row, between the blocks of the popup, a row's side padding
   card: 16,       // the card's padding
+};
+
+// The share of the context window (in whole percent) above which a session row's context meter turns to the waiting colour and to
+// the error colour.
+export const thresholds = {
+  contextWarn: 80,
+  contextError: 95,
 };

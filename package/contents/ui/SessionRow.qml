@@ -3,6 +3,8 @@
 // its age. Clicking the header expands the row to the session's timeline (see Timeline.qml: where the history is on) and the
 // three actions. The roles come from Backend's model; the timeline's data (`historyEntry` and `historyNow`) is set by the
 // popup from the Backend's history.
+// Tokens and context: between the detail and the state the header has a context meter (ContextMeter.qml), and the opened row a line
+// that splits the tokens (UsageSplit.qml); both come from `usage`, the session's entry of `clawd-status usage`, and are there only with one.
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
@@ -32,6 +34,9 @@ Item {
     property bool historyFailed: false
     property bool historyOn: true
 
+    // The tokens and the context: this session's entry of the last `clawd-status usage` (code/usage.mjs; null: none known)
+    property var usage: null
+
     signal toggled()
     signal goClicked()
     signal codeClicked()
@@ -43,7 +48,9 @@ Item {
     // the opened row: the timeline (the same height whether or not it has anything to show yet, so the answer arriving
     // does not move the buttons under the pointer), then the actions
     readonly property int timelineBlock: historyOn ? Theme.gaps.small + timeline.implicitHeight + Theme.gaps.medium : 0
-    implicitHeight: header.height + (expanded ? timelineBlock + actions.height + Theme.gaps.medium : 0)
+    // the line that splits the tokens, under the timeline: there only for a session that has numbers
+    readonly property int usageBlock: usage !== null ? usageSplit.implicitHeight + Theme.gaps.small : 0
+    implicitHeight: header.height + (expanded ? timelineBlock + usageBlock + actions.height + Theme.gaps.medium : 0)
     height: implicitHeight
 
     Rectangle {
@@ -125,9 +132,16 @@ Item {
                 color: row.dim ? Theme.colors.textMuted : Theme.colors.textSecondary
                 font.pixelSize: Theme.fonts.secondary
             }
+            ContextMeter {
+                objectName: "rowContext"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: Theme.sizes.colContext
+                entry: row.usage
+            }
             ColumnLayout {
                 objectName: "rowState"
                 Layout.alignment: Qt.AlignVCenter
+                Layout.fillWidth: false     // a layout fills by default: it would take half of what the detail leaves, and the meter would not stay in its column
                 Layout.preferredWidth: Theme.sizes.colState
                 spacing: Theme.gaps.small
                 Text {
@@ -163,12 +177,21 @@ Item {
         failed: row.historyFailed
     }
 
+    UsageSplit {
+        id: usageSplit
+        visible: row.expanded && row.usage !== null
+        x: Theme.gaps.large
+        y: header.height + row.timelineBlock
+        width: row.width - 2 * Theme.gaps.large
+        entry: row.usage
+    }
+
     Row {
         id: actions
         objectName: "rowActions"
         visible: row.expanded
         x: Theme.gaps.large + Theme.sizes.dot + Theme.gaps.large   // under the project name
-        y: header.height + row.timelineBlock
+        y: header.height + row.timelineBlock + row.usageBlock
         height: Theme.sizes.control
         spacing: Theme.gaps.medium
 

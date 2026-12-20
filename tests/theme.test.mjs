@@ -2,7 +2,7 @@
 // control sizes), so one change reaches every file, and the contrast of text against what it is drawn on.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { colors, fonts, radii, sizes, gaps, delays } from '../package/contents/code/theme.mjs';
+import { colors, fonts, radii, sizes, gaps, delays, thresholds } from '../package/contents/code/theme.mjs';
 import { stateColor } from '../package/contents/code/format.mjs';
 import { serviceRows } from '../package/contents/code/services.mjs';
 
@@ -109,4 +109,20 @@ test('the tooltip delays are in the theme, the one on the strip quicker than the
   assert.equal(delays.tooltip, 400);
   assert.ok(delays.segment > 0 && delays.segment < delays.tooltip);
   for (const v of Object.values(delays)) assert.ok(Number.isInteger(v));
+});
+
+test('the context meter: thresholds in order, a thin bar, a column that leaves the detail its room, colours that show on every row and on the track', () => {
+  assert.deepEqual(thresholds, { contextWarn: 80, contextError: 95 });
+  assert.ok(thresholds.contextWarn > 0 && thresholds.contextWarn < thresholds.contextError && thresholds.contextError < 100);
+  assert.ok(Number.isInteger(sizes.meter) && sizes.meter >= 2 && sizes.meter <= 4);
+  assert.ok(Number.isInteger(sizes.colContext) && sizes.colContext >= 48);
+  // a session row with the meter: a dot, four columns and the detail (what is left, at least 300)
+  const left = sizes.scene - (2 * gaps.large + sizes.dot + sizes.colProject + sizes.colAccount + sizes.colContext + sizes.colState + 5 * gaps.large);
+  assert.ok(left >= 300, `the detail has ${left} px`);
+  for (const color of ['textMuted', 'waiting', 'error']) {
+    for (const surface of ['card', 'rowHover', 'rowSelected']) {
+      assert.ok(contrast(colors[color], colors[surface]) >= 4.5, `${color} on ${surface}`);
+    }
+    assert.ok(contrast(colors[color], colors.cardBorder) >= 3, `${color} on the bar's track: ${contrast(colors[color], colors.cardBorder).toFixed(2)}`);
+  }
 });
