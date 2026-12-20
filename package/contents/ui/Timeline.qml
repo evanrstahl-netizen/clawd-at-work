@@ -78,7 +78,7 @@ Item {
                 id: tip
                 objectName: "timelineTip"
                 visible: timeline.tipText.length > 0
-                delay: 200
+                delay: Theme.delays.segment
                 x: Math.min(Math.max(hover.mouseX - width / 2, 0), hover.width - width)
                 y: -height - Theme.gaps.medium / 2
                 text: timeline.tipText

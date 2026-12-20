@@ -144,7 +144,8 @@ Item {
         }
 
         function init() {
-            sh("rm -f '" + root.fakeDir + "/calls.log' '" + root.fakeDir + "/history.json' '" + root.fakeDir + "/sessions.json'");
+            sh("rm -f '" + root.fakeDir + "/calls.log' '" + root.fakeDir + "/history.json' '" + root.fakeDir + "/sessions.json' '"
+               + root.fakeDir + "/history.hang' '" + root.fakeDir + "/history.delay'");
             put("services.json", JSON.stringify({ services: [
                 { id: "render", name: "Render server", running: true, unit: "render-1.service", busy: 3, busy_known: true, has_busy: true,
                   status: "", can_start: true, can_stop: true, url: "http://127.0.0.1:8000" } ], gpu: null }));
@@ -153,6 +154,8 @@ Item {
             tryVerify(function () { return be.historyCmd === ""; }, 10000);
             wait(50);
             be.historyIntervalMs = 15000;
+            be.historyTimeoutMs = 20000;
+            be.historyOnHint = true;
             be.awayShownMs = 15000;
             be.awayAfterS = 600;
             be.clock = null;
@@ -270,6 +273,109 @@ Item {
             pollHistoryNow();
             compare(be.historyFailed, true);
             compare(collectNamed(popup, "timelineSegment").length, 4);
+        }
+
+        // ---- a history command that never answers ----
+
+        function test_a_history_poll_that_never_answers_is_dropped_and_asked_again() {
+            put("history.json", root.json(root.doc([], [root.endedEntry("e", "blog")])));
+            put("history.hang", "");
+            be.historyTimeoutMs = 300;
+            be.pollHistory();
+            tryVerify(function () { return historyCalls() === 1; }, 5000);
+            verify(be.historyCmd !== "", "the poll is in flight");
+            sh("rm -f '" + root.fakeDir + "/history.hang'");
+            be.pollHistory();                       // too soon: the poll in flight is still given its time
+            wait(100);
+            compare(historyCalls(), 1);
+            compare(be.history, null);
+            wait(300);
+            be.pollHistory();                       // past it: given up on and asked again
+            tryVerify(function () { return historyCalls() === 2; }, 5000);
+            tryVerify(function () { return be.history !== null && be.historyCmd === ""; }, 5000);
+            compare(be.endedModel.count, 1);
+            compare(be.historyFailed, false);
+        }
+
+        // ---- the room for the history is there from the start, or not at all ----
+
+        // the sessions poll answers with one session, "a", and says the history is on or off
+        function setSessionsFlag(on) {
+            put("sessions.json", JSON.stringify({ sessions: [session("a")], quiet: false, history: on, most_urgent: "working", waiting: 0 }));
+            findChild(be, "sessionsTimer").stop();
+            tryVerify(function () { return Object.keys(be.waiting).filter(function (k) { return k.indexOf(" sessions") >= 0; }).length === 0; }, 10000);
+            be.poll();
+            tryVerify(function () { return Object.keys(be.waiting).filter(function (k) { return k.indexOf(" sessions") >= 0; }).length === 0; }, 10000);
+            findChild(be, "sessionsTimer").start();
+            wait(50);
+        }
+
+        function test_with_the_history_off_nothing_is_made_room_for_before_or_after_the_first_answer() {
+            setSessions([session("a")]);
+            setSessionsFlag(false);                 // no-history: the sessions poll says so before any history is asked for
+            compare(be.history, null);
+            compare(be.historyOff, true);
+            popup.selectedId = "a";
+            compare(child("recent").visible, false);
+            compare(child("rowTimeline").visible, false);
+            be.popupOpen = false;
+            put("history.json", root.json(root.doc([], [], { enabled: false })));
+            put("history.delay", "1");              // the answer comes a second after the opening
+            be.popupOpen = true;
+            wait(300);
+            const before = popup.implicitHeight;
+            compare(be.history, null);
+            tryVerify(function () { return be.history !== null; }, 5000);
+            wait(100);
+            compare(be.historyOff, true);
+            compare(popup.implicitHeight, before);  // the one-time jump: it was not there
+            compare(child("recent").visible, false);
+            compare(findChild(be, "historyTimer").running, false);
+            // it was still asked once: that is when the files that are past their time are deleted
+            compare(historyCalls() >= 1, true);
+        }
+
+        function test_with_the_history_on_the_room_is_there_before_the_first_answer() {
+            setSessions([session("a")]);
+            setSessionsFlag(true);
+            compare(be.history, null);
+            compare(be.historyOff, false);
+            popup.selectedId = "a";
+            compare(child("recent").visible, true);
+            compare(child("rowTimeline").visible, true);
+            be.popupOpen = false;
+            put("history.json", root.json(root.doc([root.entry("a")], [root.endedEntry("e", "blog")])));
+            put("history.delay", "1");
+            be.popupOpen = true;
+            wait(300);
+            const before = popup.implicitHeight;
+            compare(be.history, null);
+            tryVerify(function () { return be.history !== null; }, 5000);
+            wait(100);
+            compare(popup.implicitHeight, before);
+            compare(child("recent").visible, true);
+        }
+
+        function test_a_sessions_answer_without_the_flag_means_the_history_is_on() {
+            setSessionsFlag(false);
+            compare(be.historyOff, true);
+            put("sessions.json", JSON.stringify({ sessions: [], quiet: false, most_urgent: "", waiting: 0 }));
+            tryVerify(function () { return be.historyOff === false; }, 5000);
+        }
+
+        function test_the_flag_turning_off_while_the_popup_is_open_hides_it_and_turning_on_brings_it_back() {
+            setSessions([session("a")]);
+            put("history.json", root.json(root.doc([root.entry("a")], [])));
+            popup.selectedId = "a";
+            pollHistoryNow();
+            compare(child("recent").visible, true);
+            setSessionsFlag(false);
+            compare(child("recent").visible, false);
+            compare(child("rowTimeline").visible, false);
+            compare(findChild(be, "historyTimer").running, false);
+            setSessionsFlag(true);
+            compare(child("recent").visible, true);
+            compare(findChild(be, "historyTimer").running, true);
         }
 
         // ---- the strip ----
@@ -445,6 +551,7 @@ Item {
             // opening it is the user's own doing: it makes room, four rows of it
             popup.recentOpen = true;
             const rows = Math.min(5, 4);
+            compare(Theme.sizes.recentRows, 4);
             tryCompare(child("recentList"), "height", rows * Theme.sizes.recentRow + (rows - 1) * Theme.gaps.small);
             tryCompare(child("services").mapToItem(popup, 0, 0), "y", y + child("recentList").height + Theme.gaps.small);
             popup.recentOpen = false;
@@ -494,6 +601,13 @@ Item {
             compare(child("recentDot").mapToItem(popup, 0, 0).x, child("rowDot").mapToItem(popup, 0, 0).x);
             compare(child("recentProject").mapToItem(popup, 0, 0).x, child("rowProject").mapToItem(popup, 0, 0).x);
             compare(child("recentAccount").mapToItem(popup, 0, 0).x, child("rowAccount").mapToItem(popup, 0, 0).x);
+            // one set of widths, the theme's
+            compare(child("recentProject").width, Theme.sizes.colProject);
+            compare(child("rowProject").width, Theme.sizes.colProject);
+            compare(child("recentAccount").width, Theme.sizes.colAccount);
+            compare(child("rowAccount").width, Theme.sizes.colAccount);
+            compare(child("recentTotal").width, Theme.sizes.colTotal);
+            compare(child("recentEnded").width, Theme.sizes.colEnded);
             const right = child("recentEnded").mapToItem(popup, 0, 0).x + child("recentEnded").width;
             compare(right, child("rowState").mapToItem(popup, 0, 0).x + child("rowState").width);
         }

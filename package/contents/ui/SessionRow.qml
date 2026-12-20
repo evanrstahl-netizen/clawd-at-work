@@ -95,7 +95,7 @@ Item {
                 objectName: "rowProject"
                 textFormat: Text.PlainText
                 Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 150
+                Layout.preferredWidth: Theme.sizes.colProject
                 text: row.project
                 elide: Text.ElideRight
                 color: Theme.colors.text
@@ -106,7 +106,7 @@ Item {
                 objectName: "rowAccount"
                 textFormat: Text.PlainText
                 Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 70
+                Layout.preferredWidth: Theme.sizes.colAccount
                 text: row.acctLabel
                 elide: Text.ElideRight
                 color: row.acctColor
@@ -127,7 +127,7 @@ Item {
             ColumnLayout {
                 objectName: "rowState"
                 Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 72
+                Layout.preferredWidth: Theme.sizes.colState
                 spacing: Theme.gaps.small
                 Text {
                     textFormat: Text.PlainText

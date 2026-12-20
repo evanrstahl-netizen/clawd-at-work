@@ -73,12 +73,19 @@ Item {
     // no timeline and no Recently finished line. `historyNow` is the document's own clock, which the timelines end on.
     property var history: null
     property bool historyFailed: false
-    readonly property bool historyOff: history !== null && !Hist.enabled(history)
+    // Whether the sessions poll says the history is on (`clawd-status sessions` has a `history` key, false while the file
+    // no-history exists): known from the first poll, long before the popup is first opened, so the room for the history is
+    // either there from the first frame or never, and nothing jumps when the first answer comes. An answer from an older
+    // script has no such key, which counts as on.
+    property bool historyOnHint: true
+    readonly property bool historyOff: !historyOnHint || (history !== null && !Hist.enabled(history))
     readonly property double historyNow: history && typeof history.now === "number" ? history.now : 0
     readonly property alias endedModel: endedStore
     property int historyAnswers: 0       // how many history polls have answered (the QML tests wait on it)
     property string historyCmd: ""       // the history poll in flight ("" = none)
     property double historyStarted: 0
+    property int historySerial: 0
+    property int historyTimeoutMs: 20000     // how long a history poll may stay silent before it is dropped and started again
     property int historyIntervalMs: 15000
     // While you were away: when the popup was last closed (epoch seconds, 0 = not seen closed yet), how long it must have been
     // closed before it says what changed, the time to look back to while the answer is awaited, and the note itself.
@@ -234,6 +241,7 @@ Item {
         }
         available = true;
         failedPolls = 0;
+        historyOnHint = doc.history !== false;
         if (!quietBusy && epoch === quietEpoch) quiet = !!doc.quiet;
         mostUrgent = doc.most_urgent || "";
         waitingCount = Number(doc.waiting) || 0;
@@ -433,16 +441,22 @@ Item {
         return clock ? clock() : Math.floor(Date.now() / 1000);
     }
 
-    // `clawd-status history`, only while the popup is open: it reads the history files, which the sessions poll never does.
+    // `clawd-status history`, only while the popup is open: it reads the history files, which the sessions poll never does. It is
+    // asked on every opening, also when the history is switched off: a full look is also what deletes the files that are past
+    // their time, and that goes on while it is off.
     function pollHistory() {
         if (!popupOpen) return;
-        const cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " history";
         if (historyCmd !== "") {
-            if (Date.now() - historyStarted < 20000) return;
+            if (Date.now() - historyStarted < historyTimeoutMs) return;
             delete waiting[historyCmd];                // silent for 20 s: drop it and ask again
             executable.disconnectSource(historyCmd);
             historyCmd = "";
         }
+        // Each poll is its own source in the executable engine (the shell comment at the end is what makes it so): a poll that
+        // was dropped for being silent may still be running, and asking the engine again for the same text would be answered by
+        // that very process, hours of silence included.
+        historySerial += 1;
+        const cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " history #" + historySerial;
         historyCmd = cmd;
         historyStarted = Date.now();
         run(cmd, function (r) {

@@ -3,7 +3,8 @@
 # arguments to $FAKE_WIDGET_DIR/calls.log and prints a canned answer:
 #   sessions   $FAKE_WIDGET_DIR/sessions.json, else an empty session list
 #   services   $FAKE_WIDGET_DIR/services.json (exit 1 and no output when the file is missing)
-#   history    $FAKE_WIDGET_DIR/history.json (exit 1 and no output when the file is missing), with every {{now}}, {{now-90}} or
+#   history    $FAKE_WIDGET_DIR/history.json (exit 1 and no output when the file is missing; history.hang makes it never answer and
+#              history.delay, a number of seconds, makes it answer that late), with every {{now}}, {{now-90}} or
 #              {{now+5}} in it replaced by the epoch seconds of the moment of the call plus or minus that many, so a test can
 #              describe "a session that finished 4 minutes ago" without knowing the time
 : "${FAKE_WIDGET_DIR:?}"
@@ -21,6 +22,8 @@ case $1 in
         cat "$FAKE_WIDGET_DIR/services.json"
         ;;
     history)
+        [[ -f $FAKE_WIDGET_DIR/history.hang ]] && exec sleep 8       # never answers (long enough for a watchdog test, short enough not to linger)
+        [[ -f $FAKE_WIDGET_DIR/history.delay ]] && sleep "$(< "$FAKE_WIDGET_DIR/history.delay")"
         [[ -f $FAKE_WIDGET_DIR/history.json ]] || exit 1
         text=$(< "$FAKE_WIDGET_DIR/history.json")
         now=$(date +%s)

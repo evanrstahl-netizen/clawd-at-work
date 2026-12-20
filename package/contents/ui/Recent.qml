@@ -20,7 +20,7 @@ ColumnLayout {
     property var model: null
     property bool expanded: false
     property bool failed: false          // the last history poll failed and there is nothing known to show
-    readonly property int maxRows: 4
+    readonly property int maxRows: Theme.sizes.recentRows
     readonly property int count: model ? model.count : 0
     readonly property bool openable: count > 0
     readonly property bool listShown: expanded && openable
@@ -148,7 +148,7 @@ ColumnLayout {
                     objectName: "recentProject"
                     textFormat: Text.PlainText
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredWidth: 150
+                    Layout.preferredWidth: Theme.sizes.colProject
                     text: line.project
                     elide: Text.ElideRight
                     color: Theme.colors.text
@@ -159,7 +159,7 @@ ColumnLayout {
                     objectName: "recentAccount"
                     textFormat: Text.PlainText
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredWidth: 70
+                    Layout.preferredWidth: Theme.sizes.colAccount
                     text: line.acctLabel
                     elide: Text.ElideRight
                     color: line.acctColor
@@ -182,7 +182,7 @@ ColumnLayout {
                     objectName: "recentTotal"
                     textFormat: Text.PlainText
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredWidth: 90
+                    Layout.preferredWidth: Theme.sizes.colTotal
                     horizontalAlignment: Text.AlignRight
                     text: line.totalText
                     elide: Text.ElideRight
@@ -193,7 +193,7 @@ ColumnLayout {
                     objectName: "recentEnded"
                     textFormat: Text.PlainText
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredWidth: 130
+                    Layout.preferredWidth: Theme.sizes.colEnded
                     horizontalAlignment: Text.AlignRight
                     text: line.endedText
                     elide: Text.ElideRight
@@ -213,7 +213,7 @@ ColumnLayout {
                     id: rowTip
                     objectName: "recentTip"
                     visible: rowHover.containsMouse && line.tip.length > 0
-                    delay: 400
+                    delay: Theme.delays.tooltip
                     text: line.tip
                     contentItem: Text {
                         textFormat: Text.PlainText

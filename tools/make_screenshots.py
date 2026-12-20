@@ -84,6 +84,7 @@ def document(sessions, quiet=False):
     return {
         "sessions": ordered,
         "quiet": quiet,
+        "history": True,
         "most_urgent": urgent,
         "waiting": sum(1 for s in ordered if s["state"] == "waiting"),
     }

@@ -111,7 +111,7 @@ Item {
                     checked: popup.pinned
                     onClicked: popup.pinToggled()
                     QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.delay: 400
+                    QQC2.ToolTip.delay: Theme.delays.tooltip
                     QQC2.ToolTip.text: "Keep this popup open when you click elsewhere"
                     Accessible.description: "The popup stays open until you click the panel Clawd again"
                 }
@@ -120,7 +120,7 @@ Item {
                     checked: popup.backend ? popup.backend.quiet : false
                     onClicked: popup.backend.setQuiet(!popup.backend.quiet)
                     QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.delay: 400
+                    QQC2.ToolTip.delay: Theme.delays.tooltip
                     QQC2.ToolTip.text: "Quiet mode: no animation and no GPU readout, for GPU runs"
                     Accessible.description: "Stops the animation; on while a GPU job runs"
                 }
