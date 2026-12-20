@@ -93,7 +93,7 @@ class WhatIsAppended(HistoryCase):
         first, second = self.lines()
         for line in (first, second):
             for key in ("detail", "prev_detail", "project"):
-                self.assertNotRegex(line.get(key, ""), r"[\x00-\x1f\x7f  ]")
+                self.assertNotRegex(line.get(key, ""), r"[\x00-\x1f\x7f\u2028\u2029]")
             self.assertLessEqual(len(line["detail"]), 80)
         self.assertEqual(len(second["prev_detail"]), 80)
         self.assertEqual(first["project"], "é")

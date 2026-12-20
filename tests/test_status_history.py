@@ -135,7 +135,7 @@ class Shape(HistoryCase):
 
     def test_the_document_is_one_line_with_nothing_on_stderr(self):
         self.write_session(SID, state="working")
-        self.write_history([line(T0 - 50, "working", "Thinking   and \x1b[31m escapes\ttoo")])
+        self.write_history([line(T0 - 50, "working", "Thinking \u2028 and \x1b[31m escapes\ttoo")])
         done = self.run_status("history")
         self.assertEqual((done.returncode, done.stderr), (0, b""))
         self.assertEqual(done.stdout.count(b"\n"), 1)
