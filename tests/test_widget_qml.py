@@ -24,8 +24,9 @@ PLASMA5SUPPORT = Path("/usr/lib/qt6/qml/org/kde/plasma/plasma5support")
 # widget's own "clawdpanel:" warnings (Backend's callback guard), any console output from QML ("qml: "), a QtTest
 # QWARN/QCRITICAL/QFATAL, or one of Qt's error phrases. The only exceptions are the locale notice (the run sets
 # LC_ALL, so it should not appear at all), QtTest's own result lines, and Qt's "QProcess: Destroyed while process ... is
-# still running" for one of the fake scripts or for the shell that runs a history poll (it is what the service and history
-# watchdogs' disconnect of a command that never answered prints, and what the end of a run prints for a poll still in flight).
+# still running" for one of the fake scripts (it is what the watchdogs' disconnect of a command that never answers prints, and
+# what the end of a run prints for a poll still in flight). A poll that was dropped is asked again as a process started through
+# /bin/sh (see Backend.dropPoll); one of those left running is not expected and is flagged.
 PROBLEM = re.compile(
     r"Error:|TypeError|ReferenceError|SyntaxError|Warning|Binding loop|Unable to assign|Cannot assign|is not a function"
     r"|clawdpanel:|(?:^|\s)qml: |\bQ(?:WARN|CRITICAL|FATAL)\b|FAIL!"
@@ -39,8 +40,6 @@ ALLOWED = (
     re.compile(r"^(Config|Totals): "),
     re.compile(r"^\*{9} (Start|Finished) testing of "),
     re.compile(r'QProcess: Destroyed while process \("[^"]*/fakebin/clawd-[a-z-]+"\) is still running\.$'),
-    # the same for a history poll, which the engine starts through the shell (the `#<n>` that ends its command line makes it one)
-    re.compile(r'QProcess: Destroyed while process \("/bin/sh"\) is still running\.$'),
 )
 
 
@@ -164,10 +163,9 @@ class ProblemGuardTests(unittest.TestCase):
         self.assertEqual(problem_lines(fake, PKG), [])
         other = 'QWARN  : qmltestrunner::Services::test_x() QProcess: Destroyed while process ("/usr/bin/konsole") is still running.'
         self.assertEqual(problem_lines(other, PKG), [other])
+        # the shell of a retried poll that is still running (a hung quiet-mode command, say) is not the hanging fake of a watchdog test
         shell = 'QWARN  : qmltestrunner::History::test_x() QProcess: Destroyed while process ("/bin/sh") is still running.'
-        self.assertEqual(problem_lines(shell, PKG), [])           # a history poll that was given up on
-        elsewhere = 'QWARN  : qmltestrunner::History::test_x() QProcess: Destroyed while process ("/usr/bin/sh") is still running.'
-        self.assertEqual(problem_lines(elsewhere, PKG), [elsewhere])
+        self.assertEqual(problem_lines(shell, PKG), [shell])
 
     def test_the_totals_line_is_read_and_a_skip_is_counted(self):
         run = "Totals: 40 passed, 0 failed, 0 skipped, 0 blacklisted, 21000ms"

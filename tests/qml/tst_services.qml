@@ -117,6 +117,9 @@ Item {
             sh("rm -rf '" + root.fakeDir + "/service' '" + root.fakeDir + "/calls.log' '" + root.fakeDir + "/open.rc' '"
                 + root.fakeDir + "/launch.rc' '" + root.fakeDir + "/launch.err'; mkdir -p '" + root.fakeDir + "/service'");
             be.serviceTimeoutMs = root.defaultTimeoutMs;
+            be.sessionsTimeoutMs = 10000;
+            be.servicesTimeoutMs = 20000;
+            sh("rm -f '" + root.fakeDir + "/sessions.hang' '" + root.fakeDir + "/services.hang'");
             be.serviceBusy = "";
             be.popupOpen = true;
             be.quiet = false;
@@ -899,6 +902,59 @@ Item {
         }
 
         // ---- the sessions poll is still there ----
+
+        // ---- a poll that never answers is dropped, and the next one is a new process ----
+
+        // The poll in flight is given `timeout` ms; asked again too soon it is left alone, asked again past it the poll is dropped
+        // and started anew, and that must be a new process (the engine would answer a repeated command with the one that is still
+        // hanging), which answers at once: the fake's hung one sleeps for 8 s.
+        function test_a_sessions_poll_that_never_answers_is_dropped_and_a_new_process_answers() {
+            findChild(be, "sessionsTimer").stop();
+            tryVerify(function () { return sessionPollsPending() === 0; }, 10000);
+            put("sessions.json", JSON.stringify({ sessions: [session("a")], quiet: false, most_urgent: "working", waiting: 0 }));
+            put("sessions.hang", "");
+            sh("rm -f '" + root.fakeDir + "/calls.log'");
+            be.sessionsTimeoutMs = 300;
+            be.poll();
+            verify(be.sessionsCmd !== "" && be.sessionsCmd.indexOf("#") < 0, "the poll is asked as it always is, started directly: " + be.sessionsCmd);
+            tryVerify(function () { return callCount("clawd-status sessions") === 1; }, 5000);
+            sh("rm -f '" + root.fakeDir + "/sessions.hang'");
+            be.poll();                              // too soon, if it is still within its 300 ms: left alone
+            wait(400);
+            be.poll();                              // past it: dropped, asked again
+            verify(be.sessionsCmd.indexOf(" #") > 0, "the retry has a text of its own: " + be.sessionsCmd);
+            tryVerify(function () { return be.sessionModel.count === 1; }, 5000);
+            verify(callCount("clawd-status sessions") >= 2, "a new process was not started: " + calls().join(" | "));
+            compare(be.available, true);
+            tryVerify(function () { return be.sessionsCmd === ""; }, 5000);
+            be.poll();                              // and the next poll is the plain one again
+            verify(be.sessionsCmd.indexOf("#") < 0, be.sessionsCmd);
+            tryVerify(function () { return be.sessionsCmd === ""; }, 5000);
+            findChild(be, "sessionsTimer").start();
+        }
+
+        function test_a_services_poll_that_never_answers_is_dropped_and_a_new_process_answers() {
+            tryVerify(function () { return be.servicesCmd === ""; }, 10000);
+            put("services.hang", "");
+            sh("rm -f '" + root.fakeDir + "/calls.log'");
+            be.servicesTimeoutMs = 300;
+            const before = be.servicesAnswers;
+            be.pollServices();
+            verify(be.servicesCmd.indexOf("#") < 0, be.servicesCmd);
+            tryVerify(function () { return callCount("clawd-status services") === 1; }, 5000);
+            sh("rm -f '" + root.fakeDir + "/services.hang'");
+            wait(400);
+            be.pollServices();                      // past its time: dropped, asked again
+            verify(be.servicesCmd.indexOf(" #") > 0, be.servicesCmd);
+            tryVerify(function () { return be.servicesAnswers > before; }, 5000);
+            verify(callCount("clawd-status services") >= 2, "a new process was not started: " + calls().join(" | "));
+            compare(be.servicesFailed, false);
+            compare(be.serviceRows.length, 3);
+            tryVerify(function () { return be.servicesCmd === ""; }, 5000);
+            be.pollServices();
+            verify(be.servicesCmd.indexOf("#") < 0, be.servicesCmd);
+            tryVerify(function () { return be.servicesCmd === ""; }, 5000);
+        }
 
         function test_the_sessions_poll_still_runs() {
             tryVerify(function () { return callCount("clawd-status sessions") >= 1; }, 5000);

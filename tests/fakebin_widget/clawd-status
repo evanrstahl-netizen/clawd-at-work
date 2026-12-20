@@ -1,8 +1,8 @@
 #!/bin/bash
 # Stand-in for bin/clawd-status in the widget's QML tests (tests/test_widget_qml.py). Appends one line with its
 # arguments to $FAKE_WIDGET_DIR/calls.log and prints a canned answer:
-#   sessions   $FAKE_WIDGET_DIR/sessions.json, else an empty session list
-#   services   $FAKE_WIDGET_DIR/services.json (exit 1 and no output when the file is missing)
+#   sessions   $FAKE_WIDGET_DIR/sessions.json, else an empty session list (sessions.hang: never answers)
+#   services   $FAKE_WIDGET_DIR/services.json (exit 1 and no output when the file is missing; services.hang: never answers)
 #   history    $FAKE_WIDGET_DIR/history.json (exit 1 and no output when the file is missing; history.hang makes it never answer and
 #              history.delay, a number of seconds, makes it answer that late), with every {{now}}, {{now-90}} or
 #              {{now+5}} in it replaced by the epoch seconds of the moment of the call plus or minus that many, so a test can
@@ -11,6 +11,7 @@
 printf 'clawd-status %s\n' "$*" >> "$FAKE_WIDGET_DIR/calls.log"
 case $1 in
     sessions)
+        [[ -f $FAKE_WIDGET_DIR/sessions.hang ]] && exec sleep 8     # never answers (see history.hang)
         if [[ -f $FAKE_WIDGET_DIR/sessions.json ]]; then
             cat "$FAKE_WIDGET_DIR/sessions.json"
         else
@@ -18,6 +19,7 @@ case $1 in
         fi
         ;;
     services)
+        [[ -f $FAKE_WIDGET_DIR/services.hang ]] && exec sleep 8     # never answers (see history.hang)
         [[ -f $FAKE_WIDGET_DIR/services.json ]] || exit 1
         cat "$FAKE_WIDGET_DIR/services.json"
         ;;

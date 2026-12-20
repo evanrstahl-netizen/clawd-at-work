@@ -84,7 +84,6 @@ Item {
     property int historyAnswers: 0       // how many history polls have answered (the QML tests wait on it)
     property string historyCmd: ""       // the history poll in flight ("" = none)
     property double historyStarted: 0
-    property int historySerial: 0
     property int historyTimeoutMs: 20000     // how long a history poll may stay silent before it is dropped and started again
     property int historyIntervalMs: 15000
     // While you were away: when the popup was last closed (epoch seconds, 0 = not seen closed yet), how long it must have been
@@ -99,13 +98,17 @@ Item {
 
     // command -> callbacks waiting for its result
     property var waiting: ({})
+    // the sessions poll in flight ("" = none), when it began, and how long it may stay silent before it is dropped and started again
+    property string sessionsCmd: ""
     property double pollStarted: 0
+    property int sessionsTimeoutMs: 10000
     // A poll that began before a quiet-switch command finished may carry the old value; it must not undo it.
     property bool quietBusy: false
     property int quietEpoch: 0
     // the services poll in flight ("" = none), when it began, and the text of the last good answer
     property string servicesCmd: ""
     property double servicesStarted: 0
+    property int servicesTimeoutMs: 20000    // the same for a services poll
     property string servicesText: ""
     // the clawd-service command in flight ("" = none) and a counter that tells its callback whether the watchdog has
     // already given up on it
@@ -206,16 +209,38 @@ Item {
         });
     }
 
+    // A poll that has been silent for too long is dropped: forgotten here, and the engine is told to let go of it. The engine keeps
+    // the source for a moment after that, and a command asked again at once, or on the next tick, is answered by the process that
+    // is still hanging (measured: 20 ms later it starts a new one). So the poll that replaces a dropped one is asked under a text of
+    // its own, the plain one with a shell comment (`#<n>`) on its end, which makes the engine start it through /bin/sh. That
+    // costs a shell start, which a retry can afford; every other poll keeps the plain text and the direct start (a shell in front
+    // of the once-a-second sessions poll measured 0.6 to 0.8 ms more each time).
+    property int retrySerial: 0
+
+    function dropPoll(cmd) {
+        delete waiting[cmd];
+        executable.disconnectSource(cmd);
+    }
+
+    function retryText(cmd) {
+        retrySerial += 1;
+        return cmd + " #" + retrySerial;
+    }
+
     function poll() {
-        const cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " sessions";
-        if (waiting[cmd]) {
-            if (Date.now() - pollStarted < 10000) return;
-            delete waiting[cmd];                       // silent for 10 s: drop it and ask again
-            executable.disconnectSource(cmd);
+        let cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " sessions";
+        if (sessionsCmd !== "") {
+            if (Date.now() - pollStarted < sessionsTimeoutMs) return;
+            dropPoll(sessionsCmd);                     // silent for 10 s: drop it and ask again, as a new process
+            cmd = retryText(cmd);
         }
+        sessionsCmd = cmd;
         pollStarted = Date.now();
         const epoch = quietEpoch;
-        run(cmd, function (r) { onPolled(r, epoch); });
+        run(cmd, function (r) {
+            if (sessionsCmd === cmd) sessionsCmd = "";
+            onPolled(r, epoch);
+        });
     }
 
     function onPolled(r, epoch) {
@@ -252,14 +277,13 @@ Item {
     // ---- services ----
 
     function pollServices() {
-        if (servicesCmd !== "") {
-            if (Date.now() - servicesStarted < 20000) return;
-            delete waiting[servicesCmd];               // silent for 20 s: drop it and ask again
-            executable.disconnectSource(servicesCmd);
-            servicesCmd = "";
-        }
         const plan = Svc.pollPlan(popupOpen, quiet);
-        const cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " services" + (plan.gpu ? " --gpu" : "");
+        let cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " services" + (plan.gpu ? " --gpu" : "");
+        if (servicesCmd !== "") {
+            if (Date.now() - servicesStarted < servicesTimeoutMs) return;
+            dropPoll(servicesCmd);                     // silent for 20 s: drop it and ask again, as a new process
+            cmd = retryText(cmd);
+        }
         servicesCmd = cmd;
         const started = Date.now();
         servicesStarted = started;
@@ -446,17 +470,12 @@ Item {
     // their time, and that goes on while it is off.
     function pollHistory() {
         if (!popupOpen) return;
+        let cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " history";
         if (historyCmd !== "") {
             if (Date.now() - historyStarted < historyTimeoutMs) return;
-            delete waiting[historyCmd];                // silent for 20 s: drop it and ask again
-            executable.disconnectSource(historyCmd);
-            historyCmd = "";
+            dropPoll(historyCmd);                      // silent for 20 s: drop it and ask again, as a new process
+            cmd = retryText(cmd);
         }
-        // Each poll is its own source in the executable engine (the shell comment at the end is what makes it so): a poll that
-        // was dropped for being silent may still be running, and asking the engine again for the same text would be answered by
-        // that very process, hours of silence included.
-        historySerial += 1;
-        const cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " history #" + historySerial;
         historyCmd = cmd;
         historyStarted = Date.now();
         run(cmd, function (r) {

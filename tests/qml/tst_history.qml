@@ -283,7 +283,7 @@ Item {
             be.historyTimeoutMs = 300;
             be.pollHistory();
             tryVerify(function () { return historyCalls() === 1; }, 5000);
-            verify(be.historyCmd !== "", "the poll is in flight");
+            verify(be.historyCmd !== "" && be.historyCmd.indexOf("#") < 0, "the poll is in flight, as it always is: " + be.historyCmd);
             sh("rm -f '" + root.fakeDir + "/history.hang'");
             be.pollHistory();                       // too soon: the poll in flight is still given its time
             wait(100);
@@ -291,10 +291,14 @@ Item {
             compare(be.history, null);
             wait(300);
             be.pollHistory();                       // past it: given up on and asked again
+            verify(be.historyCmd.indexOf(" #") > 0, "the retry has a text of its own: " + be.historyCmd);
             tryVerify(function () { return historyCalls() === 2; }, 5000);
             tryVerify(function () { return be.history !== null && be.historyCmd === ""; }, 5000);
             compare(be.endedModel.count, 1);
             compare(be.historyFailed, false);
+            be.pollHistory();                       // and the next one is the plain one again
+            verify(be.historyCmd.indexOf("#") < 0, be.historyCmd);
+            tryVerify(function () { return be.historyCmd === ""; }, 5000);
         }
 
         // ---- the room for the history is there from the start, or not at all ----
