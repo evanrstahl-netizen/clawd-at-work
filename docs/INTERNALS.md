@@ -15,7 +15,8 @@ Contents: [the hook](#the-hook), [the session file](#the-session-file), [events 
 
 `bin/clawd-hook` reads one hook event from Claude Code on stdin and writes one file per session, through a temporary file
 and a rename. It always exits 0 and prints nothing, because the output of some hook events goes back into the session. It
-makes no network call. A run takes about 10 ms (`tests/bench_hook.sh` prints the median; the limit is 20 ms). Events of one
+makes no network call. A run takes about 12 to 15 ms, also in a session with 20 live subagents (`tests/bench_hook.sh` prints the
+median for both; the limit is 20 ms). Most of it is `jq` reading its program. Events of one
 session are serialised with a lock, so two hooks that overlap do not undo each other. `SessionEnd` deletes the file. On each
 change of state (and at the end of a session) it also appends one line to the session's [history](#history), in the same
 single `jq` call and without starting another program.
@@ -33,7 +34,8 @@ and escapes them for notifications. They are still your commands in a file: the 
 ```json
 {"session_id":"0d2f…","cwd":"/home/user/projects/demo","project":"demo","state":"working","activity":"write",
  "detail":"Edit · sampler.py","since":1797700000,"turn_started":1797699950,"subagents":0,
- "subagent_ids":[],"subagent_started":[],"stop_pending":false,"waiting_agent":null,"pid":12345,"pid_start":"75653800","host":"konsole",
+ "subagent_ids":[],"subagent_started":[],"agents":[],"stop_pending":false,"waiting_agent":null,"pid":12345,"pid_start":"75653800",
+ "host":"konsole",
  "konsole":{"service":"org.kde.konsole-4242","window":"/Windows/1","session":"/Sessions/3"},
  "account":{"label":"Personal","color":"#ffe08a"}}
 ```
@@ -47,9 +49,9 @@ and escapes them for notifications. They are still your commands in a file: the 
 | `detail` | One line, at most 80 characters: `Edit · sampler.py`, `Wants to run Bash: git push`, `Finished · 4 m 12 s` |
 | `since` | Epoch seconds when `state` last changed |
 | `turn_started` | Epoch seconds of the last prompt, or `null` |
-| `subagents` | Subagents running now: the size of `subagent_ids` |
-| `subagent_ids` | The `agent_id`s of the running subagents, oldest first, at most 64 (the newest are kept). SubagentStart adds its id, SubagentStop removes it, and a stop for an id that is not in the list changes nothing. An id whose time is more than two hours old is dropped by the session's next event (see below). A payload without an `agent_id` is counted instead: `subagents` goes up or down by one, never below 0, and this list is left as it is |
-| `subagent_started` | Epoch seconds of each of those subagents' start or last event, in the same order: a subagent's own tool events and permission requests (they carry its `agent_id`) renew it |
+| `subagents` | Subagents running now: the size of `agents`, plus the ones that were counted without an id (below) |
+| `agents` | One record for each running subagent, oldest start first, at most 64 (the newest are kept): `{id, type, activity, detail, since, started}`. `id` is its `agent_id` (cut to 64 characters), `type` its `agent_type` (`general-purpose`, `Explore`, ...; `""` when no payload said), `activity` is `brief` from its start until its first tool and then the activity of its last tool event as for the lead (`think`, `read`, `write`, `bash`, `web`), `detail` the same one line the lead's detail would be (`Read · note1.txt`, `Briefing`, `Thinking`, the question of a permission request), `since` when `activity` last changed, `started` the time of its start or of its last event of its own, which the two-hour expiry counts from. See "What each subagent is doing" below |
+| `subagent_ids`, `subagent_started` | The `id`s and the `started` times of `agents`, in the same order. They are written from the records, for the previous version of the hook, which read them (a hook that is put back finds its subagents), and are not read while there are records. A file without `agents` (that hook's) is read from them: each id becomes a record that is thinking since its time, and the next event writes the records |
 | `stop_pending` | `true` after a Stop that fired while subagents were running: the turn is not over yet (see below) |
 | `waiting_agent` | While `state` is `waiting`: the `agent_id` of the subagent whose prompt is open, or `""` when the lead asked. `null` in every other state, and in files that have no such field (see below) |
 | `pid`, `pid_start` | The Claude Code process, and field 22 of its `/proc/<pid>/stat`. Together they tell a live session from a recycled pid |
@@ -63,14 +65,14 @@ and escapes them for notifications. They are still your commands in a file: the 
 |---|---|---|
 | SessionStart | `ready` | New session (a compaction in the middle of a turn keeps everything) |
 | UserPromptSubmit | `working` | Thinking |
-| PreToolUse | `working` | the tool and its main argument; `activity` is `read`, `write`, `web`, or `bash` for any other tool. While a prompt of another agent is open (below) it changes nothing |
-| PostToolUse, PostToolUseFailure, PermissionDenied | `working` | Thinking. Same exception |
-| PermissionRequest, Notification `permission_prompt` | `waiting` | Wants to run Bash: … (`waiting_agent` says who asked) |
+| PreToolUse | `working` | the tool and its main argument; `activity` is `read`, `write`, `web`, or `bash` for any other tool. While a prompt of another agent is open (below) it changes nothing. **From a subagent** (the event carries its `agent_id`) it is that agent's record that gets the tool and the activity, and the session keeps the lead's own activity and detail (see "What each subagent is doing") |
+| PostToolUse, PostToolUseFailure, PermissionDenied | `working` | Thinking. Same exception; from a subagent: its record says `think`, `Thinking` |
+| PermissionRequest, Notification `permission_prompt` | `waiting` | Wants to run Bash: … (`waiting_agent` says who asked). The question is also in the asking agent's record |
 | Notification `elicitation_dialog` | `waiting` | Has a question for you |
 | Notification `idle_prompt` | `done` | Waiting for your reply. It never changes a session that is `waiting`, and never ends a Stop that is waiting for subagents that still run (`stop_pending`, with subagents still listed): in both cases it changes nothing |
 | Stop | `done` | Finished · and the turn's length. With subagents still running it stays `working` with the detail `waiting on 2 subagents` (the number follows the live count) and sets `stop_pending`. A Stop on a session that is already `done` changes nothing, and sends no second notification |
 | StopFailure | `error` | the error, short |
-| SubagentStart, SubagentStop | unchanged | only `subagents` and `subagent_ids` change. The SubagentStop that empties the list while `stop_pending` is set makes the session `done`, as the Stop would have (and sends the notification then). The SubagentStop of the subagent whose prompt is open ends that prompt: `working`, or `done` when it was the last one a Stop waited for |
+| SubagentStart, SubagentStop | unchanged | only `subagents` and the records change: a start adds the agent's record (`brief`, `Briefing`, its `agent_type`), a stop removes it. The SubagentStop that empties the list while `stop_pending` is set makes the session `done`, as the Stop would have (and sends the notification then). The SubagentStop of the subagent whose prompt is open ends that prompt: `working`, or `done` when it was the last one a Stop waited for |
 | SessionEnd | | the file is deleted |
 
 Which tool gives which `activity`: Read, Grep, Glob and NotebookRead give `read`; Write, Edit, MultiEdit and NotebookEdit
@@ -85,15 +87,47 @@ Claude Code can end the lead's turn (Stop) while its subagents still run, and ca
 not let a Stop end the turn while there are any. A new prompt, a StopFailure or a new session clears `stop_pending`. A
 session that is `waiting` for you (the lead's own question) or in `error` when the last subagent stops stays that way.
 While the wait lasts, the detail `waiting on N subagents` follows the count as subagents start and stop; the detail of any
-other event (a tool, a prompt) replaces it, and if the wait ends without a SubagentStop finishing it, the detail reads
-`Thinking`.
+other event of the lead (a tool, a prompt) replaces it (a subagent's own tool events do not), and if the wait ends without a
+SubagentStop finishing it, the detail reads `Thinking`.
+
+**What each subagent is doing.** Subagents run in the lead's session: their tool events carry the lead's `session_id`, and
+also their own `agent_id` and `agent_type` (the lead's events have neither). The hook keeps a record for each subagent it
+saw start (`agents` in the session file) and a tool event that carries a listed agent's id updates that record and nothing
+of the lead's: a subagent's `Bash · npm test` is not what the lead is doing.
+
+| Event of a listed subagent | Its record |
+|---|---|
+| SubagentStart | added at the end: `brief`, `Briefing`, `since` and `started` now, `type` from the event. A repeated start of a listed id starts its record again (and moves it to the end); a start that names no type keeps the one the record has |
+| PreToolUse | `activity` and `detail` of the tool, as the lead's would be (`read`, `Read · note1.txt`) |
+| PostToolUse, PostToolUseFailure, PermissionDenied | `think`, `Thinking` |
+| PermissionRequest | the activity of the tool it wants, and the question as `detail` (`write`, `Wants to use Write: out.txt`), the same text as the session's detail. A Notification of a listed agent that makes the session `waiting` puts its text in `detail` |
+| SubagentStop | removed |
+
+Each of them (except the stop) also renews `started`; `since` changes when `activity` changes, not when only the detail does. A
+record with no `type` takes it from its next tool event. The history is not written for any of this: a line is appended when
+the *session's* state changes, as before.
+
+What the session itself does with a subagent's tool event: it is `working`; when it already is, nothing else changes, so the
+lead's detail stays the lead's own (and while a Stop waits, `waiting on 2 subagents` stays what the row says, instead of
+being replaced by whatever the last subagent ran). When the event is what ends a prompt (the asker's own next event) or wakes
+a session that was `done`, `ready` or in `error`, the session is `working` with `think` and `Thinking`, or with the wait text
+when a Stop is pending, without naming the tool. The prompt of the asker, the pending Stop, the count and the expiry follow
+the rules below as ever. Also while a prompt is open: a *sibling's* tool event leaves the session as it is but does update the
+sibling's record, because it goes on working.
+
+**An event from an agent that is not listed** (its start was never seen, it was dropped after two hours of silence, it fell off
+the end of the 64): it does not bring a record back, and the session is `working` as for any subagent event but the lead's
+detail does not get its tool either: after the expiry the lead's row would otherwise show `Bash · …` that nobody can tell
+from the lead's own. A PermissionRequest of such an agent is still the session's question, with its id as `waiting_agent`.
+Agents counted without an id have no record at all.
 
 **Whose prompt it is.** Subagents run in the lead's session: their tool events carry the lead's `session_id`, and also
 their own `agent_id` (the lead's events have none; in captured runs a subagent's PreToolUse, PostToolUse and
 PermissionRequest all carry it). So while a prompt is open (`waiting`), a tool event from any other agent than the one that
 asked leaves it as it is, and a busy sibling cannot hide the question. The asker's own next event clears it (a tool event
 or its SubagentStop), and so do a new prompt, a StopFailure, a new session, and the lead's Stop when the lead asked (or the
-asker is no longer in `subagent_ids`). A lead's Stop while a listed subagent's prompt is open only sets `stop_pending`. A
+asker is no longer in `agents`). The session is then `working` (`Thinking`: the tool the asker went on to run is in its
+record). A lead's Stop while a listed subagent's prompt is open only sets `stop_pending`. A
 file with no `waiting_agent`, or whose asker is not listed, is cleared by any event.
 
 What this cannot tell apart: a PermissionRequest names no `tool_use_id`, so if one agent runs two tool calls at once and
@@ -111,7 +145,7 @@ renews its time with every tool event. If that empties the list, a pending Stop 
 The two hours are only checked when the session sends an event. A session that goes quiet right after such a Stop keeps
 showing `working` until its next event (after 10 minutes of silence `clawd-status` marks it `stale`, see below); a new
 prompt clears the wait, but the id stays listed until the two hours are up.
-Subagents counted without an `agent_id` have no start time and never expire; a SessionStart (`/clear`, resume) clears them.
+Subagents counted without an `agent_id` have no record and no start time and never expire; a SessionStart (`/clear`, resume) clears them.
 
 ## What clawd-status sessions adds
 
@@ -124,8 +158,18 @@ Subagents counted without an `agent_id` have no start time and never expire; a S
 Each session is its file plus the keys below; the sort order, `most_urgent` and `waiting` are worked out after the process
 tree's corrections (next section).
 
-- `station`: where the office puts it. A working session's `activity`, or `meeting` while `subagents` is above 0;
-  otherwise the state (`waiting`, `done`, `error`, `ready`, `idle`).
+- `station`: where the office puts it. A working session is in the `meeting` room while one of its `agents` has the activity
+  `brief` (a subagent that started and has not yet run a tool), and otherwise at the station of its own `activity` (`think`,
+  `read`, `write`, `bash`, `web`; anything else is `think`), whether it has subagents or not. Any other session: the state
+  (`waiting`, `done`, `error`, `ready`, `idle`). Subagents that were only counted (no record) do not make a meeting.
+- `agents`: what each subagent of the session is doing, in start order and at most 64, as the widget gets it:
+  `[{"id":"a1b2…","type":"general-purpose","activity":"read","detail":"Read · sampler.py","waiting":false,"since":1797700100}]`.
+  It is the file's `agents` cleaned: every text is one plain line (control characters and separators folded to single spaces,
+  `id` and `type` at most 64 characters and `detail` 80, cut with an `…`), `activity` is one of `brief`, `think`, `read`, `write`,
+  `bash`, `web` (any other word is `think`), `since` a whole number of seconds, and a record without an id is left out.
+  `waiting` is true for the agent whose question is open: the session is `waiting` and the file's `waiting_agent` is this
+  agent's id. A session whose file has no `agents` (the previous hook's) has `"agents": []`; `subagents` stays the count. The
+  keys of a record in the file that are not in this list (`started`) are not passed on.
 - `rank` and the order: `waiting` 5, `error` 4, `working` 3, `done` 2, `ready` 1, `idle` 0; within a rank the session that
   has been in its state longest comes first.
 - `state` becomes `idle` when a session has been `done` for 10 minutes, counted from `since`, the last change of state.
@@ -256,6 +300,25 @@ all (nothing is said about it; a list of 716 characters or more is taken for mor
 cannot be read, because a process exited between two reads or the file is not there, is no evidence: nothing is corrected.
 After looking, the pid is checked once more against `pid_start`, so a pid that was reused meanwhile corrects nothing.
 
+### The rules and the subagents' records
+
+A subagent's tool events no longer write the lead's `activity` and `detail`, so what the rules read there is now always the
+lead's own. Each rule was looked at again for that:
+
+- **approved** reads the session's detail `Wants to run Bash: <command>`, which a subagent's prompt still sets (the question
+  is the session's too, so that notifications and the door work), and a Bash tool's shell is a child of the same process
+  whichever agent ran it. It means what it meant. When it corrects a prompt the session is `working` and none of its agents is
+  `waiting` any more (the correction clears `waiting` on the records, like the state), and the station is the usual rule's.
+- **interrupted** needs the lead's last tool to be Bash and no subagents and no pending Stop. The condition is the same, and
+  so is its reason: a subagent can be writing for a long time without a sound, and an Esc on the lead's Bash says nothing about
+  it. What changed is what the lead's `Bash · …` is: it used to be the last Bash of anyone in the session, and is now the lead's
+  own. For a session without subagents nothing changed at all.
+- **stale** takes its limit from the lead's detail: an hour when the tool in flight is neither Bash nor a quick one (an MCP call,
+  an agent), 10 minutes otherwise. A lead that waits for a foreground subagent now shows its own `Agent · …` for as long as the
+  subagent works, and so gets the hour (the subagent's own events still rewrite the file, so the hook has to be silent for the
+  whole hour). Before, the subagent's first tool replaced that detail and the limit followed that tool, mostly the ten minutes of a quick one.
+  It marks, it does not change a state, and it never touches `agents`.
+
 ### The output
 
 A corrected or marked session has these fields in addition to the usual ones; every other session has none of them.
@@ -303,7 +366,7 @@ purpose: one is what the hook reported, the other what the process says now.
   flight.** There is nothing to look for; the session is only marked `stale` after 10 minutes (an hour for those tools).
 - **Subagents.** One that ends without a SubagentStop stays listed up to two hours, and a Stop that waited for it keeps the
   session `working` ("waiting on 1 subagent") for as long: `stale` marks that after 10 minutes of silence, but the count and
-  the meeting room stay.
+  its record in `agents` stay.
 - **A wall-clock step.** `since`, `turn_started` and the file times are wall-clock seconds, and start times are ticks since
   boot, so the two are lined up through the clock as it is now. If the clock was set forward after `since`, a command that
   began up to that many seconds *before* the prompt can pass for later than it (it still has to be the same command text),
@@ -688,8 +751,11 @@ Konsole, Code and Dolphin were not started for the check (see [VERIFY.md](VERIFY
 
 ## Agent teams and the meeting room
 
-The meeting room covers **subagents only**. A session with `subagents` above 0 stands in the meeting room, with one small
-Clawd per subagent (at most 3 are drawn).
+The meeting room covers **subagents only**. A working session stands in it while one of its subagents is being briefed (the
+`agents` of the session have an activity `brief`: from the SubagentStart to the subagent's first tool), with one small Clawd
+for each of its `subagents` (at most 3 are drawn); once every subagent has begun to work the session stands at the station of
+its own activity and no small Clawd is drawn. A session with subagents that were only counted (no `agent_id` in the payload)
+never stands in it.
 
 Agent teams are not in it. Teams are off unless `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` is set, and the Claude Code docs
 say teammates start only in an interactive session. In a test with Claude Code 2.1.353, a headless run (`claude -p`) with

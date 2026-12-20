@@ -9,8 +9,8 @@ services. Everything that needs a real Plasma desktop is listed at the end, unde
 ```
 python3 -m unittest discover tests     # the scripts in bin/, the installer, and the widget's QML (see below)
 node --test tests/                     # the widget's pure logic
-tests/bench_hook.sh                    # median run time of the hook; it must stay under 20 ms
-tests/bench_status.sh                  # median run time of `clawd-status sessions`: steady state, three sessions corrected, 63 child shells, a 120 KB command
+tests/bench_hook.sh                    # median run time of the hook, also in a session with 20 live subagents; it must stay under 20 ms
+tests/bench_status.sh                  # median run time of `clawd-status sessions`: steady state, 5 sessions with 6 agents each, three sessions corrected, 63 child shells, a 120 KB command
 /usr/lib/qt6/bin/qmllint package/contents/ui/*.qml     # the Qt 6 linter; plain `qmllint` may be Qt 5
 ```
 
@@ -29,8 +29,10 @@ scripts the tests write into the temporary folder.
 | Suite | What it checks |
 |---|---|
 | `tests/test_hook.py`, `tests/test_hook_notify.py` | `bin/clawd-hook`: every hook event (payload shapes in `tests/fixtures/`) to the session file, the state machine (subagents, open prompts, a Stop that waits for subagents), the account lookup, awkward input (bad JSON, odd ids, huge payloads, two hooks running at once), and the notifications: when one is sent, the rate limit, the text, that the hook never waits for it |
+| `tests/test_hook_agents.py` | The record the hook keeps for each subagent (`agents` in the session file): what each event does to the record and to the lead (a start adds `brief`, a subagent's tool events change its record and leave the lead's activity and detail alone, a stop removes it, the lead's own events touch no record), a missing or unusable `agent_id`, an id that is not listed (not revived, not written into the lead's detail), the two-hour expiry and its renewal by the agent's own events, the cap of 64 and the size of a full file, a file of the previous hook healed without losing a subagent (and the previous hook reading ours: the old arrays are written beside the records), damaged records, a compaction keeping the records and a new session clearing them, a subagent's PermissionRequest, PermissionDenied and notifications with a sibling working on, `stop_pending` and the text `waiting on N subagents` with records, no history line for agent activity, hostile text (line breaks, U+2028, control characters, markup, 3,000 characters, NUL) in `agent_id`, `agent_type`, the tool and its input, 30 overlapping events for 6 agents leaving whole consistent records, exactly one `jq` run for every event with 20 agents listed, silence, and garbage on stdin leaving the file and the history alone |
 | `tests/test_hook_history.py` | The hook's history lines: one only on a change of state (and none for tool calls, subagent events, an idle prompt on a finished session, a compaction), the fields and that they hold nothing the session file does not (no path, no session id), `prev_detail`, an `ended` line for SessionEnd (and none for a session the hook never saw), a resumed session continuing its file, one-line details of at most 80 characters, mode 0600 in a folder of 0700, garbage and hostile ids appending and creating nothing, a history folder that cannot be made not stopping the session file, the `no-history` switch, overlapping hooks appending whole lines with no state twice in a row, one `jq` call per run and no other program for the append, a very long or line-broken folder name cut to one line of 80 characters in the history (the session file keeps its own), and that every recorded payload still leaves the hook silent |
 | `tests/test_status.py` | `bin/clawd-status`: sort order and stations of sessions, the 10-minute `idle` rule, pruning of dead sessions and stale lock files, what `sessions` starts (only `jq` in the steady state), the process-tree overlay (below), and `services`: the entries of `services.json` in order (invalid, repeated and ninth entries ignored), which units run, busy counts for every kind of output (an integer, garbage, a failing or hanging command), status lines (extra lines, control characters, HTML, 500 characters), labels and start reasons, the status cache (hit, expiry, a changed command, a failed run, damaged files, the cap, the busy count never cached), a service with only a url and a status command, that the commands of all the services run at the same time and are cut off, the GPU reading, and a missing or broken file |
+| `tests/test_status_agents.py` | The `agents` of `clawd-status sessions` and what depends on them: the mapping of a record (exact keys, order, the cap of 64, activities that are not one of the six, texts cleaned to one line and capped, who is `waiting`, `since` for damaged values), sessions without records (the previous hook's) and lists of every wrong shape, the meeting-room rule of `station` for every state and activity (only while an agent is `brief`), the hook and the script together, the overlay rules with records (an approved prompt of a subagent clears its `waiting`, `interrupted` and `stale` with subagents) and that a poll of 5 sessions with 6 agents each starts only `jq` |
 | `tests/test_status_history.py` | `clawd-status history` (classes `Shape`, `Segments`, `Window`, `OneSession`, `Ended`, `Pruning`, `Trimming`, `Malformed`, `TurnedOff`, `TheStartsAreCheap`, `DiedWithoutAnEnd`, `TheEndIsWrittenOnce`, `FutureLines`, `EmptyFiles`, `StaleTemporaries`, `WithTheHook`): the document's shape, the timeline of a live session (segment details, the open segment, totals, merging of the oldest segments past the cap, a clock that went back, a resumed session showing only its newest life), `--since` and the 24 h window, one session id (and that it writes nothing), the ended list (order, the window, final state, totals, the cap of 50), clean-up (ended files deleted after 24 h, a file with no session ended with `lost`, junk and links left alone, files trimmed to 500 lines under the session's lock), damaged lines and unreadable files, the `no-history` switch, usage errors, which programs it starts, `sessions` writing the end of a session whose process died (once, never without a history file or with the history off), and the hook and the script together |
 | `tests/test_actions.py` | `bin/clawd-go` (the D-Bus calls, the KWin script it writes, every refusal) and `bin/clawd-service` (open, start and stop of the services of `services.json` with their exit codes; the confirmation answers `busy <n>`, `busy unknown` and `running <id>`; that only a unit matching the entry's own pattern is stopped; the exact command line Start runs; an unknown, invalid or ninth id; an address from a `url_command` (first line only, fallback to the `url`, every kind of untrusted output); a `services.json` with awkward characters in it, or none at all) |
 | `tests/test_launch.py`, `tests/test_new_session.py` | `bin/clawd-launch` (the exact `systemd-run` arguments, arguments passed through intact, the caller's folder and umask kept, the fallback without `systemd-run`) and `bin/clawd-new-session` (lists only `Claude · ` profiles, opens only a listed one) |
@@ -40,7 +42,7 @@ scripts the tests write into the temporary folder.
 | `tests/qml/tst_layout.qml` (run by the same test) | The popup's layout, measured on what is drawn: no station label overlaps another or a ceiling lamp, at the system font and at each of Noto Sans, DejaVu Sans, Liberation Sans and Cantarell that is installed; no Clawd's name tag covers a label or another tag in the mock scenes; the header's summary is never cut, even with all five states and the GPU line, and neither is the note "while you were away"; the timeline of an opened row is inside the row's padding, on whole pixels and above the buttons; the Recently finished line is always one height and its rows share the session list's columns; every button is the same height and shape; session rows and Services rows share their columns; the office's art stays on whole pixels |
 | `tests/history.test.mjs` | `history.mjs`: durations and times, cleaning the segments of an untrusted document, the strip's widths (whole pixels, adding up to the width in 300 random layouts, the three-second wait kept visible), the tooltip and the line under the strip, the Recently finished rows and their texts, and the "while you were away" counts and when the note is due |
 | `tests/format.test.mjs`, `tests/services.test.mjs`, `tests/theme.test.mjs` | The helpers in `format.mjs` (quoting for `/bin/sh`, ages, the header summary, state names and colours) and `services.mjs` (row texts and buttons for every service state, the GPU line, the poll plan, the `clawd-service` command line, what each exit code means, when a question goes stale), and `theme.mjs` (the shared colours, sizes, columns and tooltip delays, and the contrast of every text colour on every surface it is drawn on), and the notes in front of a corrected or stale session's detail line (`stateNote`, `detailLine`) |
-| `tests/office.test.mjs` | `office.mjs`: every station's position, crowds (no two Clawds on one spot, every Clawd inside the scene, at least a third of each Clawd's sprite and of its click box stays uncovered), the minis, the sky for every minute of the day |
+| `tests/office.test.mjs` | `office.mjs`: every station's position, crowds (no two Clawds on one spot, every Clawd inside the scene, at least a third of each Clawd's sprite and of its click box stays uncovered), the minis (which the station and the count decide, not the `agents` of a session), the sky for every minute of the day |
 | `tests/sprite.test.mjs` | `sprite.mjs` against the design reference's own sprite code (`docs/reference/Clawd.dc.html`), pose by pose and tick by tick |
 
 The overlay of `clawd-status sessions` (what the process tree adds, see [INTERNALS.md](INTERNALS.md#what-the-process-tree-adds))
@@ -92,6 +94,13 @@ run still exits 0, so the suite fails on any line that names the widget's files,
   state folders (`tests/test_status_history.py`, `WithTheHook`) and the benches show the cost: the hook takes about 12.5 ms
   whether or not it appends a line, `clawd-status sessions` about 10 ms as before, and `clawd-status history` about 50 ms for ten
   files of 200 lines (it runs when the popup opens and every 15 s, not every second).
+- **What the records of subagents cost.** Measured on the development machine, the old and the new script one after the other
+  (medians of 50 and 30 runs): the hook 13.0 ms before and 14.8 ms after for an event of a session with no subagent (the
+  bigger `jq` program is about 1.2 ms of that: `jq` compiles it on every run), and 12.9 before (a session with 20 subagents
+  listed by id) and 15.4 ms after with 20 records, for a tool event of one of them; `clawd-status sessions` 12.9 to 13.3 ms
+  before and 13.4 after in the steady state, 19.8 before and 21 to 22 ms after for the three corrected sessions, and 16 to
+  18 ms for 5 sessions with 6 agents each (about a tenth of a millisecond for each record: its texts are cleaned again).
+  The machine was busier at the end than at the start of the work, so only the pairs are comparable.
 - **`qmllint`** is clean (command above).
 - **A program started from the widget is out of plasmashell's cgroup.** `bin/clawd-launch sleep 30` was run for real:
   `cat /proc/<pid>/cgroup` named a `.scope` under `app.slice`, the process was its own session leader, and `kill` by its pid
@@ -99,9 +108,17 @@ run still exits 0, so the suite fails on any line that names the widget's files,
   row's Open in Code) and run `cat /proc/$(pgrep -n -x konsole)/cgroup` (or `-x code`, `-x dolphin`). The line must name a
   `.scope` under `app.slice` and must not name `plasma-plasmashell.service`. To see the point of it,
   `systemctl --user restart plasma-plasmashell`: the new session stays open.
-- **Subagent events carry an `agent_id`**, the basis of the hook's `waiting_agent`. Headless runs with `claude -p` and a
-  logging hook showed that a subagent's `PreToolUse`, `PostToolUse` and `PermissionRequest` carry `agent_id` and
-  `agent_type` and the lead's tool events do not. The captured payloads are `tests/fixtures/*_subagent.json`.
+- **Subagent events carry an `agent_id`**, the basis of the hook's `waiting_agent` and of its records of subagents. Headless
+  runs with `claude -p` and a logging hook showed that a subagent's `PreToolUse`, `PostToolUse` and `PermissionRequest` carry
+  `agent_id` and `agent_type` and the lead's tool events do not. The captured payloads are `tests/fixtures/*_subagent.json`.
+  For the records the payloads were captured again with Claude Code 2.1.353 (`claude -p --model haiku` with a logging hook
+  in a scratch settings file and `--setting-sources project`, one subagent that read a file and ran `echo hi`): SubagentStart
+  carries `agent_id` and `agent_type` (besides the session fields); SubagentStop carries those two and `agent_transcript_path`,
+  `last_assistant_message`, `stop_hook_active` and the usual fields; the subagent's `PreToolUse` and `PostToolUse` carry both,
+  the lead's carry neither (the lead's PreToolUse of the Agent tool has `description` and `prompt` as its input). The run
+  also showed the Agent tool returning at once (its PostToolUse came right after SubagentStart, and the lead's Stop before the
+  subagent's first tool), the case the hook's pending Stop is for. The fixtures are scrubbed (placeholder paths and ids, no
+  prompt text).
 - **The overlay on a real Claude Code (2.1.353), end to end.** `claude -p` runs in a scratch folder, with only a scratch settings file
   (`--setting-sources project --settings <json>`), this repo's `bin/clawd-hook` and a scratch `CLAWD_STATE_DIR`, so the real state
   folder, the real settings and the desktop were not involved. A permission prompt cannot be clicked there, so a permission-prompt
@@ -187,6 +204,11 @@ would act on a real desktop. Please look at them, and report what you see.
   the `pid` in `~/.local/state/clawd-panel/sessions/<session id>.json`. A child whose command line holds `eval '<your command>'`
   means the rules still apply; if the command is run some other way, the approved rule finds nothing (the prompt stays shown),
   and the interrupted rule must be looked at again, since it relies on a running command having *some* child.
+- **The records of subagents in a real interactive session.** The captured payloads are from headless runs with one subagent. A
+  real session with several subagents (and agent types other than `general-purpose`), the order of the events when many run at
+  once, and a SubagentStart that is fired again for the same id (what the docs say an in-process teammate does) were not seen;
+  the hook treats a repeated start as the start of that agent's record again. What the widget does with `agents` is the next
+  change's: this one only reports them, and uses them for the meeting room.
 - **Interactive prompts of a subagent.** The `PermissionRequest` capture is from `claude -p`, where a prompt is denied at
   once. The order of events in a real interactive prompt, and whether `idle_prompt` fires while one is open, was not
   captured. The hook does not depend on either.

@@ -163,7 +163,7 @@ characters, and to the width of its Clawd). A Clawd stands where its session's s
 | Writing or editing files | At the desks |
 | Running a command (Bash, and any tool not listed here) | At the terminal |
 | Searching or fetching on the web | At the window |
-| Running subagents | In the meeting room, with one small Clawd per subagent (3 at most) |
+| Subagents being briefed (started, no tool run yet) | In the meeting room, with one small Clawd per subagent (3 at most) |
 | Waiting for you: a permission or a question | At the door |
 | Ready: a new session | On the floor near the door |
 | Finished its turn | At the coffee machine, with a hop and a tick |
@@ -173,6 +173,13 @@ characters, and to the width of its Clawd). A Clawd stands where its session's s
 When a session changes state its Clawd walks to the new place, which takes about a second and a half. Several Clawds at
 one place stand side by side, or in a second row. Hover over a Clawd to read its detail line, for example
 `Edit · index.md`, and click it to go to that session.
+
+**Subagents.** The detail line, and the place, are the session's own: what a subagent runs (`Bash · npm test`) is not shown as
+what the session is doing. The session goes to the meeting room when it starts subagents and stays there until each of them
+has begun to work, then goes back to its own station, and while it waits for its subagents it says `waiting on 2 subagents`.
+The hook keeps a record of each subagent (its type and what it is doing now), and `clawd-status sessions` reports it as the
+session's `agents` ([docs/INTERNALS.md](docs/INTERNALS.md#subagents-and-open-prompts)); this version of the widget only uses
+it for the meeting room.
 
 The window shows the time of day on your computer: dawn from 05:30, day from 08:00, dusk from 17:00 and night from 20:00.
 
@@ -500,8 +507,8 @@ open writes its file again at its next event.
   call, subagents) leaves nothing to see, so the session keeps showing `working` and is only dimmed with
   `no activity for 12 m` after 10 minutes (an hour while an MCP call or an agent is in flight).
 - **A subagent that ends without a SubagentStop stays counted for two hours after its last event.** Until then a Stop leaves
-  the session `working` ("waiting on 1 subagent") instead of `done`, and the meeting room stays occupied (after 10 minutes of
-  silence the row says `no activity for 12 m`). The time is only
+  the session `working` ("waiting on 1 subagent") instead of `done`, and the agent stays in the session's `agents` (after 10
+  minutes of silence the row says `no activity for 12 m`). The time is only
   checked when the session sends an event, so a session that goes quiet right after such a Stop keeps showing `working`
   until its next event. Subagents counted without an `agent_id` never expire; a SessionStart (`/clear`, resume) clears them.
 - **A prompt ends at the asking agent's next event, whichever tool that is.** If one agent runs two tool calls at once and
