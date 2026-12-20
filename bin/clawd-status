@@ -407,7 +407,10 @@ infer() {
 read -r -d '' jq_overlay <<'JQ'
 def corrected($r; $since; $extra):
   $r + {hook_state: $r.state, hook_since: $r.since, state_source: "inferred", since: $since, age_s: ([$now - $since, 0] | max)} + $extra
-  | .rank = rank[.state] | .agents = [.agents[] | . + {waiting: false}] | .station = station(.state; .);
+  | .rank = rank[.state]
+  # the agent whose question was open is not waiting now, and its text follows the session's ("Running Bash: …")
+  | .agents = [.agents[] | (if .waiting then .detail = (.detail | sub("^Wants to run Bash"; "Running Bash")) else . end) | . + {waiting: false}]
+  | .station = station(.state; .);
 . as $recs
 | [ $recs[]
     | . as $r
@@ -434,7 +437,10 @@ cmd_sessions() {
         name=${name%.json}
         [[ $name =~ $sid_re && -f $f ]] || continue   # a folder or a fifo named like a session is not one
         content=
-        IFS= read -r -N 65536 content < "$f"   # a session file is under 20 KB (64 records of subagents); a bigger one is not ours
+        # a session file is about 1 KB, and 24 KB at most with 64 subagents whose ids, types and details are all at their caps
+        # (an id is cut to 64 characters but kept as it came, so 64 ids of control characters would be more, and past this
+        # read: not a thing Claude Code sends). A file that does not fit is not ours.
+        IFS= read -r -N 65536 content < "$f"
         [[ -n $content ]] && args+=("$name" "$content")
     done
 

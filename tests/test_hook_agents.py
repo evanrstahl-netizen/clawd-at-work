@@ -10,9 +10,12 @@ Like the other hook tests, every run uses temp folders and a clean environment.
 import json
 import os
 import shutil
+import subprocess
 import unittest
 
-from tests.test_hook import KEYS, SID, T0, HookCase, fixture
+from tests.test_hook import HOOK, KEYS, ROOT, SID, T0, HookCase, fixture
+
+PREVIOUS_HOOK = ROOT / "tests" / "frozen" / "clawd-hook-b4170cd"   # the hook before the records, frozen (see its header)
 
 RECORD_KEYS = {"id", "type", "activity", "detail", "since", "started"}
 ACTIVITIES = {"brief", "think", "read", "write", "bash", "web"}
@@ -477,6 +480,27 @@ class PendingStop(AgentCase):
         self.assertEqual((s["state"], s["detail"], s["stop_pending"]), ("working", "waiting on 2 subagents", True))
         self.assertEqual(self.by_id(s)["a"], rec("a", *THINK, since=T0 + 102, started=T0 + 102))
 
+    def test_the_wait_text_is_kept_when_the_askers_own_stop_clears_its_prompt(self):
+        # a and b run, the lead's Stop waits for them, b asks and then stops: its prompt goes with it, and the lead still waits for a
+        self.two_running()
+        self.event("Stop", now=T0 + 100)
+        asked = self.event("PermissionRequest_Write_subagent", now=T0 + 101, agent_id="b")
+        self.assertEqual((asked["state"], asked["stop_pending"]), ("waiting", True))
+        s = self.agent("SubagentStop", "b", now=T0 + 102)
+        self.assertEqual((s["state"], s["activity"], s["detail"], s["since"], s["waiting_agent"]),
+                         ("working", "think", "waiting on 1 subagent", T0 + 102, None))
+        self.assertEqual((s["stop_pending"], s["subagents"], [a["id"] for a in s["agents"]]), (True, 1, ["a"]))
+        s = self.tool("PreToolUse_Read_subagent", "a", T0 + 103)        # a's tools leave the text alone
+        self.assertEqual((s["state"], s["detail"], s["stop_pending"]), ("working", "waiting on 1 subagent", True))
+        s = self.agent("SubagentStop", "a", now=T0 + 104)
+        self.assertEqual((s["state"], s["stop_pending"], s["agents"]), ("done", False, []))
+
+    def test_the_askers_stop_without_a_pending_stop_still_says_thinking(self):
+        self.start("a", "b")
+        self.event("PermissionRequest_Write_subagent", now=T0 + 10, agent_id="b")
+        s = self.agent("SubagentStop", "b", now=T0 + 11)
+        self.assertEqual((s["state"], s["detail"], s["stop_pending"]), ("working", "Thinking", False))
+
     def test_the_expiry_that_empties_the_list_finishes_a_pending_stop(self):
         self.start("leaked")
         self.event("Stop", now=T0 + 100)
@@ -544,7 +568,7 @@ class Expiry(AgentCase):
         self.assertEqual([a["id"] for a in s["agents"]], [f"agent-{i:02d}" for i in range(6, 70)])
         self.assertEqual((s["subagents"], s["subagent_ids"], s["subagent_started"]),
                          (64, [f"agent-{i:02d}" for i in range(6, 70)], [T0 + i for i in range(6, 70)]))
-        self.assertLess(self.session_path().stat().st_size, 20000)
+        self.assertLess(self.session_path().stat().st_size, 12000)       # short ids: about 9 KB
         # an agent that fell off the end is unknown: its stop changes nothing, and its tools do not bring it back
         before = self.session_path().read_bytes()
         self.agent("SubagentStop", "agent-00", now=T0 + 100)
@@ -559,7 +583,8 @@ class Expiry(AgentCase):
             self.agent("SubagentStart", f"{i:02d}-" + "i" * 60, now=T0 + i, agent_type="t" * 100)
             self.tool("PreToolUse_Bash_subagent", f"{i:02d}-" + "i" * 60, T0 + 100 + i, tool_input={"command": "c" * 200})
         size = self.session_path().stat().st_size
-        self.assertLess(size, 30000)
+        self.assertLess(size, 28000)             # every text at its cap: about 24 KB, and the status script reads 64 KB
+        self.assertGreater(size, 20000)
         s = self.read()
         self.assertEqual((len(s["agents"]), len(s["agents"][0]["type"]), len(s["agents"][0]["detail"])), (64, 64, 80))
 
@@ -850,6 +875,75 @@ class OneJq(AgentCase):
         for name in ("PreToolUse_Read_subagent", "PermissionRequest_Write_subagent", "SubagentStop", "SubagentStart"):
             done = self.run_raw(json.dumps(fixture(name, agent_id="a")), now=T0 + 10)
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+
+
+class PreviousHook(AgentCase):
+    """The hook of before the records (a frozen copy) and this one take turns on one session file. Each reads what the other
+    wrote, so a hook that is put back, or an upgrade in the middle of a session, loses no subagent."""
+
+    def step(self, hook, name, now, **top):
+        done = subprocess.run([str(hook)], input=json.dumps(fixture(name, **top)).encode(), capture_output=True, env=self.env(now))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        return self.read()
+
+    def test_the_frozen_hook_is_the_previous_one(self):
+        self.assertTrue(os.access(PREVIOUS_HOOK, os.X_OK))
+        s = self.step(PREVIOUS_HOOK, "SubagentStart", T0, agent_id="a")
+        self.assertNotIn("agents", s)                                       # it knows no records
+        self.assertEqual((s["subagent_ids"], s["subagent_started"]), (["a"], [T0]))
+
+    def test_the_previous_hook_reads_what_this_one_wrote(self):
+        old, new = PREVIOUS_HOOK, HOOK
+        self.step(new, "UserPromptSubmit", T0)
+        self.step(new, "SubagentStart", T0 + 1, agent_id="a", agent_type="Explore")
+        s = self.step(new, "SubagentStart", T0 + 2, agent_id="b")
+        self.assertEqual([a["id"] for a in s["agents"]], ["a", "b"])
+        # a tool event of a (it renews a), the stop of b, the lead's Stop (pending): all by the previous hook
+        s = self.step(old, "PreToolUse_Read_subagent", T0 + 10, agent_id="a")
+        self.assertEqual((s["subagents"], s["subagent_ids"], s["subagent_started"]), (2, ["a", "b"], [T0 + 10, T0 + 2]))
+        s = self.step(old, "SubagentStop", T0 + 11, agent_id="b")
+        self.assertEqual((s["subagents"], s["subagent_ids"]), (1, ["a"]))
+        s = self.step(old, "Stop", T0 + 12)
+        self.assertEqual((s["state"], s["detail"], s["stop_pending"], s["subagents"]), ("working", "waiting on 1 subagent", True, 1))
+        # this hook takes the file back: a is still there, as a record, and its stop finishes the turn
+        s = self.step(new, "PostToolUse_Read_subagent", T0 + 13, agent_id="a")
+        self.assertEqual((s["subagents"], s["subagent_ids"], s["stop_pending"]), (1, ["a"], True))
+        self.assertEqual(s["agents"], [rec("a", *THINK, since=T0 + 10, started=T0 + 13, type_="general-purpose")])
+        s = self.step(new, "SubagentStop", T0 + 14, agent_id="a")
+        self.assertEqual((s["state"], s["detail"], s["subagents"], s["agents"], s["stop_pending"]),
+                         ("done", "Finished · 0 m 14 s", 0, [], False))
+
+    def test_this_hook_reads_what_the_previous_one_wrote(self):
+        old, new = PREVIOUS_HOOK, HOOK
+        self.step(old, "UserPromptSubmit", T0)
+        self.step(old, "SubagentStart", T0 + 1, agent_id="a")
+        s = self.step(old, "SubagentStart", T0 + 2, agent_id="b")
+        self.assertEqual((s["subagent_ids"], "agents" in s), (["a", "b"], False))
+        # a tool event of a: the file is healed, a's record says what a does, b is thinking since its start
+        s = self.step(new, "PreToolUse_Bash_subagent", T0 + 10, agent_id="a")
+        self.assertEqual(s["agents"], [rec("a", *BASH, since=T0 + 10, started=T0 + 10),
+                                       rec("b", *THINK, since=T0 + 2, started=T0 + 2, type_="")])
+        self.assertEqual((s["subagents"], s["activity"], s["detail"]), (2, "think", "Thinking"))       # the lead's own
+        s = self.step(new, "SubagentStop", T0 + 11, agent_id="b")
+        self.assertEqual((s["subagents"], [a["id"] for a in s["agents"]]), (1, ["a"]))
+        s = self.step(new, "Stop", T0 + 12)
+        self.assertEqual((s["state"], s["detail"], s["stop_pending"]), ("working", "waiting on 1 subagent", True))
+        # and back to the previous hook for the last stop
+        s = self.step(old, "SubagentStop", T0 + 13, agent_id="a")
+        self.assertEqual((s["state"], s["detail"], s["subagents"], s["subagent_ids"], s["stop_pending"]),
+                         ("done", "Finished · 0 m 13 s", 0, [], False))
+
+    def test_a_pending_stop_survives_changes_of_hook_in_the_middle(self):
+        order = [PREVIOUS_HOOK, HOOK, PREVIOUS_HOOK, HOOK]
+        self.step(order[0], "UserPromptSubmit", T0)
+        for i, name in enumerate("abc"):
+            self.step(order[i % 2], "SubagentStart", T0 + 1 + i, agent_id=name)
+        self.step(order[2], "Stop", T0 + 10)
+        for i, name in enumerate("abc"):
+            s = self.step(order[(i + 1) % 4], "SubagentStop", T0 + 11 + i, agent_id=name)
+            self.assertEqual(s["subagents"], 2 - i)
+            self.assertEqual(s["state"], "working" if i < 2 else "done")
+        self.assertEqual((s["subagent_ids"], s["stop_pending"]), ([], False))
 
 
 class Garbage(AgentCase):

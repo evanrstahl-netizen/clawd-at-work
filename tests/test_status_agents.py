@@ -300,8 +300,17 @@ class Overlay(StatusCase):
         got = self.one()
         self.assertEqual((got["state"], got["inferred"], got["station"], got["detail"]), ("working", "approved", "bash", "Running Bash: make -j8"))
         self.assertEqual([a["waiting"] for a in got["agents"]], [False, False])
+        # the asker's record says what the session says now (the command runs); the other agent is as the hook wrote it
         self.assertEqual([(a["id"], a["activity"], a["detail"]) for a in got["agents"]],
-                         [("a", "bash", "Wants to run Bash: make -j8"), ("b", "read", "Read · x")])      # the rest is as the hook wrote it
+                         [("a", "bash", "Running Bash: make -j8"), ("b", "read", "Read · x")])
+
+    def test_only_the_asker_of_an_approved_prompt_changes_its_text(self):
+        # a sibling whose own detail happens to start the same way is not the asker
+        agents = [rec("a", "bash", "Wants to run Bash: make -j8", since=T0 - 100), rec("b", "bash", "Wants to run Bash: other", since=T0 - 90)]
+        self.ask("make -j8", "a", agents)
+        self.proc.add(5001, ts.tick(T0 - 50), parent=ts.SPID, args=ts.wrapper("make -j8"))
+        got = self.one()
+        self.assertEqual([a["detail"] for a in got["agents"]], ["Running Bash: make -j8", "Wants to run Bash: other"])
 
     def test_an_approved_prompt_with_an_agent_in_its_briefing_is_in_the_meeting_room(self):
         agents = [rec("a", "bash", "Wants to run Bash: make -j8", since=T0 - 100), rec("b", "brief", "Briefing", since=T0 - 5)]

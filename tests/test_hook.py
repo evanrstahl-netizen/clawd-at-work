@@ -356,14 +356,19 @@ class Subagents(HookCase):
                 self.assertEqual(anon("SubagentStop", T0 + 7, agent_id=bad)["subagents"], 0)
 
     def test_the_set_is_capped_and_keeps_the_newest(self):
+        def name(i):    # ids of 64 characters, the longest the hook keeps, so that the size below is the worst case for the ids
+            return f"agent-{i:02d}-" + "x" * 55
+
         for i in range(70):
-            s = self.agent("SubagentStart", f"agent-{i:02d}", now=T0 + i)
+            s = self.agent("SubagentStart", name(i), now=T0 + i)
         self.assertEqual(s["subagents"], 64)
-        self.assertEqual(s["subagent_ids"], [f"agent-{i:02d}" for i in range(6, 70)])
-        self.assertLess(self.session_path().stat().st_size, 20000)   # a record each: about 100 bytes, 200 with a long detail
+        self.assertEqual(s["subagent_ids"], [name(i) for i in range(6, 70)])
+        # 64 records of 64-character ids: about 16 KB. With every text at its cap (type 64, detail 80) a full file is about 24 KB
+        # (tests/test_hook_agents.py); clawd-status reads up to 64 KB of a file
+        self.assertLess(self.session_path().stat().st_size, 28000)
         # an id that fell off the end is unknown: its stop changes nothing
-        self.assertEqual(self.agent("SubagentStop", "agent-00", now=T0 + 100)["subagents"], 64)
-        self.assertEqual(self.agent("SubagentStop", "agent-69", now=T0 + 101)["subagents"], 63)
+        self.assertEqual(self.agent("SubagentStop", name(0), now=T0 + 100)["subagents"], 64)
+        self.assertEqual(self.agent("SubagentStop", name(69), now=T0 + 101)["subagents"], 63)
 
     def test_a_long_agent_id_is_cut_the_same_way_both_times(self):
         long_id = "x" * 500

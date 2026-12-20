@@ -32,12 +32,11 @@
 # have had, and not the lead's activity and detail: the lead's detail is what the lead does. The session is `working` as ever;
 # when such an event is what ends a prompt or wakes a finished session it says `Thinking` (or the wait of a pending Stop)
 # without naming the tool. An event of an agent that is not listed (expired, capped off, its start never seen) brings no record
-# back and names no tool either. Claude Code can fire
-# SubagentStop twice for one agent, so a stop for an id not in the set changes nothing. A payload with no usable
-# agent_id is counted by one up and one down, never below 0. A Stop while subagents run does not end the
-# turn: the session stays `working` and stop_pending is set; the SubagentStop that empties the set then makes
-# the session `done`, as the Stop would have (and sends the notification then). A new prompt, a StopFailure
-# or a new session clears stop_pending.
+# back and names no tool either. Claude Code can fire SubagentStop twice for one agent, so a stop for an id not in the set
+# changes nothing. A payload with no usable agent_id is counted by one up and one down, never below 0. A Stop while subagents
+# run does not end the turn: the session stays `working` and stop_pending is set; the SubagentStop that empties the set then
+# makes the session `done`, as the Stop would have (and sends the notification then). A new prompt, a StopFailure or a new
+# session clears stop_pending.
 #
 # Each record has its `started` time (also written as subagent_started). A subagent that ends without a
 # SubagentStop would hold the session in `working` for good, so every event drops the ids whose time is more than
@@ -309,17 +308,15 @@ if type != "object" or .session_id != $sid then empty else
             # has moved on (a prompt waiting for you, an error), which stays shown. The asker's own stop ends its prompt.
             (if $ps == "working" or $askerstop then {state: "done", activity: "none", detail: finished($pturn), ended: true} else {} end)
             + $s + {stop_pending: false}
-          elif $askerstop then {state: "working", activity: "think", detail: "Thinking"} + $s   # the prompt went with its asker
+          elif $askerstop then   # the prompt went with its asker; a Stop that still waits for the others keeps its text
+            {state: "working", activity: "think", detail: (if $ppend and $s.subagents > 0 then waiting($s.subagents) else "Thinking" end)} + $s
           else $s end
       else empty end
     ) as $d
-    # The records after this event: the start and the stop of an agent made theirs, and a tool event of a listed agent
-    # changes that agent's record (also while someone else's prompt is open: the agent works on). A tool event of an
-    # agent that is not listed (expired, capped off, or its start was never seen) revives nothing.
-    # What the event says of the agent that sent it: its activity (null: it keeps it) and its detail (null: the same). The
-    # start and the stop of an agent made their lists above; a tool event of a listed agent changes that agent's record
-    # (also while someone else's prompt is open: the agent works on); one of an agent that is not listed (expired, capped off,
-    # or its start was never seen) finds no record and revives nothing.
+    # The records after this event. What the event says of the agent that sent it: its activity (null: it keeps it) and its
+    # detail (null: the same). The start and the stop of an agent made their lists above; a tool event of a listed agent
+    # changes that agent's record (also while someone else's prompt is open: the agent works on); one of an agent that is not
+    # listed (expired, capped off, or its start was never seen) finds no record and revives nothing.
     | (if $ev == "PreToolUse" or $ev == "PermissionRequest" then [$tact, $tdet]
        elif $istool then ["think", "Thinking"]
        elif $ev == "Notification" and $d.state == "waiting" then [null, $d.detail]
