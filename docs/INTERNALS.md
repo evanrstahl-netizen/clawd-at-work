@@ -126,8 +126,8 @@ their own `agent_id` (the lead's events have none; in captured runs a subagent's
 PermissionRequest all carry it). So while a prompt is open (`waiting`), a tool event from any other agent than the one that
 asked leaves it as it is, and a busy sibling cannot hide the question. The asker's own next event clears it (a tool event
 or its SubagentStop), and so do a new prompt, a StopFailure, a new session, and the lead's Stop when the lead asked (or the
-asker is no longer in `agents`). The session is then `working` (`Thinking`: the tool the asker went on to run is in its
-record). A lead's Stop while a listed subagent's prompt is open only sets `stop_pending`. A
+asker is no longer in `agents`). The session is then `working` (`Thinking`, or `waiting on N subagents` while a Stop still
+waits for the others: the tool the asker went on to run is in its record; a SubagentStop that ends the asker's prompt says the same). A lead's Stop while a listed subagent's prompt is open only sets `stop_pending`. A
 file with no `waiting_agent`, or whose asker is not listed, is cleared by any event.
 
 What this cannot tell apart: a PermissionRequest names no `tool_use_id`, so if one agent runs two tool calls at once and
@@ -248,12 +248,17 @@ sibling command that begins like the prompt pass for it. Then the script turns e
 control characters into single spaces. If the prompt was not cut, the two must be equal (and the command no longer than 8 KB).
 The prompt counts as cut only when its detail is exactly 80 characters long and ends in `…`, which is how the hook cuts one; the
 child's command must then begin with the 60 characters shown. A shorter detail that ends in `…` is a command that ends in
-`…`, compared whole. A command line of any other shape (no `&& eval '`, another tail, another number of arguments, a name that
+`…`, compared whole; a detail of exactly 80 characters that ends in `…` is taken for a cut one even when it is a command of 61
+characters that really ends in `…`, and is then compared on its first 60 characters like one. A command line of any other shape (no `&& eval '`, another tail, another number of arguments, a name that
 is not a shell's, bytes that make it another text) gives no match. The only sibling this lets through is one running *the same
 text after blanks are folded*, or, for a long command, the same first 60 characters, which the prompt cannot tell apart from the
-real one. A command that holds a blank the hook folds but this script does not (a no-break space, U+00A0, or an ideographic
-space, U+3000: the hook folds every Unicode separator, the script ASCII blanks and control characters) is never matched: its
-prompt just stays `waiting`.
+real one. The two do not fold the same characters: the hook folds every Unicode control, format and separator character
+(`\p{C}` and `\p{Z}`: no-break and zero-width spaces, line and paragraph separators, the byte order mark, ...), the script what
+bash's `[[:space:]]` and `[[:cntrl:]]` match in the locale it runs in (the ASCII blanks and control characters; in a UTF-8 locale
+also the C1 controls and the Unicode spaces such as U+2028 and U+3000, but not U+00A0 or the format characters; checked over
+every code point up to U+2FFFF in the C and C.UTF-8 locales: nothing the script folds is outside the hook's set). A command that holds
+a character the hook folds and the script does not (a no-break space, say) is never matched: its prompt just stays `waiting`,
+and so does any other difference between the two, which can only make the texts unequal.
 
 Why each is safe:
 
@@ -287,7 +292,8 @@ not renew itself, so an approved command that you interrupt shows `working` for 
 when their session's file is gone, and with a session that `sessions` finds dead (in the same step that ends its history, and
 not for one that turned out to have been resumed meanwhile: its files stay, and so does this one). This is the one thing the overlay writes; it never writes a session file. (It holds the
 command text the session file already holds, in a file with the same mode, in the same folder. A link, a pipe or a folder in
-the place of a memory file is neither read, written nor followed.)
+the place of a memory file is neither read, written nor followed, and neither is a link in the place of the `approved` folder
+itself: nothing behind it is read, written or deleted, not even by the clean-up of the memories of sessions that are gone.)
 
 Only the file's modification time says when the hook last wrote (every event rewrites the file, including the ones that
 change nothing in it), so it costs one `stat` call for all the sessions, and only when a working session has been in its
@@ -437,7 +443,7 @@ shown for a live session.
 whose process is gone and that session has a history, it reads that whole file with a shell builtin (at most about 500 lines) to
 see whether its last non-blank line is already an end, takes the session's lock, looks again at the end of the file and at the
 session file (a session id that started again meanwhile, a resume, has a different process in its file: it gets no end, and its
-files are not deleted), and appends the end. So the once-a-second poll costs what it did.
+files are not deleted; a link, a pipe or a folder in the place of the file is never read and is treated the same way), and appends the end. So the once-a-second poll costs what it did.
 
 ```json
 {"enabled":true,"now":1797700500,"since":1797614100,
