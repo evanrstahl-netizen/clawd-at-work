@@ -1260,8 +1260,9 @@ JQ
 # (CLAWD_USAGE_TTL, seconds), so that the totals of the sessions that ended today can be added up; it is deleted when the file
 # $state_dir/no-usage exists, which also keeps this command from opening anything: the answer is {"enabled": false, ...}.
 #
-# One look reads at most CLAWD_USAGE_MAX_SCAN bytes (default 128 MiB) in all; a transcript that is longer is read in steps over the
-# next looks, and the session says `complete: false` until it has been read to its end. At most CLAWD_USAGE_MAX_AGENTS (default 512)
+# One look reads at most CLAWD_USAGE_MAX_SCAN bytes (default 128 MiB) in all, cut at a newline; a transcript that is longer is read in
+# steps over the next looks, and the session says `complete: false` until it has been read to its end. One line that is longer than
+# the budget is read whole, to its own newline and no further, so the budget is exceeded by that line only. At most CLAWD_USAGE_MAX_AGENTS (default 512)
 # subagent transcripts of a session are looked at.
 #
 # The two jq programs share these definitions.
@@ -1573,7 +1574,7 @@ cmd_usage() {
     fi
 
     # for each of them: nothing to do, or read what was appended (at most what is left of the budget)
-    local files= usable start_at to end new scanned behind agent id
+    local files= usable start_at to end new scanned behind agent id n
     local -A seen=()
     local zero='{"t":{},"last":null,"ctx":null,"model":null}'
     for i in "${!paths[@]}"; do
@@ -1613,10 +1614,13 @@ cmd_usage() {
                 usage_end "$path" "$start_at" "$to"
                 end=$REPLY
                 if (( end == start_at )) && [[ $behind == true ]]; then
-                    # a line longer than the budget: it is given up, with what follows it up to the last line that is whole (the next look
-                    # starts at a line, as a look always does)
-                    usage_end "$path" "$to" "$size"
-                    (( REPLY > to )) && { end=$REPLY; behind=false; }
+                    # one line is longer than the budget: it is read whole, up to its own newline and no further (the budget is
+                    # exceeded by that line and no more); a line whose newline has not been written yet is waited for
+                    n=$(tail -c +$((to + 1)) -- "$path" | head -n 1 | wc -c)
+                    if [[ $n =~ ^[0-9]+$ ]] && (( n > 0 )) && usage_ends_a_line "$path" $((to + n)); then
+                        end=$((to + n))
+                        (( end < size )) || behind=false
+                    fi
                 fi
                 if (( end > start_at )); then
                     budget=$((budget - (end - start_at)))

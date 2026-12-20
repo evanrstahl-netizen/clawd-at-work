@@ -248,7 +248,7 @@ if type != "object" or .session_id != $sid then empty else
       "delete",
       # the end of a session that has a file: its last word in the history (nothing for one this hook never saw)
       ( if $hist and $ps != null then
-          (($in.cwd | str) // ($p.cwd | str) // "") as $cwd
+          (($in.cwd | tstr(4096)) // ($p.cwd | tstr(4096)) // "") as $cwd
           | ({t: $now, state: "ended", activity: "none", detail: "Session ended", project: (project($cwd) | oneline | cut), account: account}
              + (if $pd != null then {prev_detail: ($pd | oneline | cut)} else {} end))
           | tojson
@@ -360,7 +360,7 @@ if type != "object" or .session_id != $sid then empty else
        model: (if $new then $m else ($pu.model | tstr(64)) end),
        context_limit: (if $new then ((.context_window | objects | .context_window_size | numbers) // null)
                        else (($pu.context_limit | numbers) // null) end)} as $usagesrc
-    | ($in.cwd | str) // ($p.cwd | str) // "" | . as $cwd
+    | ($in.cwd | tstr(4096)) // ($p.cwd | tstr(4096)) // "" | . as $cwd
     | {
         session_id: $sid,
         cwd: $cwd,

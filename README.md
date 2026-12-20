@@ -306,12 +306,15 @@ Three things show how much of Claude Code's context a session has used and how m
   many times the rest. The number is read from the session's transcript file, so a session you resumed in a new file counts from
   that file's start, and a request that Claude Code makes without recording it as an answer in the transcript (the one that writes the summary of a compaction, for
   one) may not be in it.
-- A line that says `so far` instead of `this session` means a very long transcript is still being read (128 MB at most in one look).
+- A line that says `so far` instead of `this session` means a very long transcript is still being read (a look reads about 128 MB at most: more only when a single line is longer than that, which is then read whole, and its end is where the look stops).
 
 **What is read, and what never is.** The numbers are in each open session's *transcript*, the `.jsonl` file under `~/.claude/projects`
 that also holds the whole conversation, and in the transcripts of its subagents (the folder beside it), so these are the files the
 panel opens besides its own. The reading is `clawd-status usage`, a shell script that never holds any of it: it starts four programs
-joined by pipes, `tail | head | grep | jq`, and reads back from the last one one short line of numbers.
+joined by pipes, `tail | head | grep | jq`, and reads back from the last one one short line of numbers. Transcript bytes also pass
+through two helper pipelines that only answer a question about the file's end and send back one count: `tail | head | wc -l` (is the byte
+before an offset a newline?) and `tail | head | tail -n 1 | wc -c` or `tail | head -n 1 | wc -c` (how long is the line that is not finished,
+or is longer than the look's budget?).
 
 - **Which lines are parsed, in memory.** `grep` lets through only the lines that contain the text `"type":"assistant"` or
   `"subtype":"compact_boundary"`: the answers, the compactions, and any other line that merely contains one of those two strings
@@ -337,7 +340,9 @@ A look parses only what was added since the last one (about 20 ms with nothing n
 **Limits of the numbers.** A session that has been compacted may be undercounted: the request that writes a compaction's summary may not be
 recorded as an answer in the transcript, so it is not counted (the tooltip's "tokens this session" means the answers the transcript
 holds). A file that is emptied and written again keeps being read from where it was unless its byte at that place is not the end of a line
-(which it nearly always is not); one rewritten to exactly its old length is not noticed.
+(which it nearly always is not); one rewritten to exactly its old length is not noticed. A file that is now shorter than the offset saved
+for it is always read again from the start. A last line that has no newline yet (Claude Code is writing it) is not counted until its
+newline arrives, then it is counted once.
 
 **To turn it off,** create an empty file: `touch ~/.local/state/clawd-panel/no-usage`. The hook then records nothing, `clawd-status usage`
 opens nothing (no session file, no transcript, no price table), and the popup shows no meter and no totals (the room for them goes too).

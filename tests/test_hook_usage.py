@@ -191,6 +191,84 @@ class Bounded(HookCase):
         self.assertEqual(self.read()["usage"], {"transcript": TRANSCRIPT, "model": "example-model-small", "context_limit": None})
 
 
+class EveryString(HookCase):
+    """Every string the hook copies out of a payload into the session file or the history is cut or refused: 100 KB of any of them takes
+    no time and leaves a file that `clawd-status sessions` can read (a 100 KB `cwd` took 6.9 s and wrote 200 KB)."""
+
+    BIG = 100_000
+
+    def listed(self):
+        done = subprocess.run([str(STATUS), "sessions"], capture_output=True, env=self.env())
+        return [s["session_id"] for s in json.loads(done.stdout)["sessions"]]
+
+    def check(self, name, **top):
+        self.session_path().unlink(missing_ok=True)
+        started = time.monotonic()
+        self.run_hook(fixture(name, **top), now=T0)
+        took = time.monotonic() - started
+        self.assertLess(took, 1.0, f"{name} took {took:.2f} s")
+        self.assertLess(self.session_path().stat().st_size, 16384, name)
+        hist = self.state / "history" / f"{SID}.jsonl"
+        if hist.exists():
+            self.assertLess(hist.stat().st_size, 4096, name)
+        self.assertEqual(self.listed(), [SID], name)
+        return self.read()
+
+    def test_a_cwd_of_100_kb_counts_as_none_and_the_previous_one_is_kept(self):
+        s = self.check("PreToolUse_Edit", cwd="/" + "d" * self.BIG)
+        self.assertEqual((s["cwd"], s["project"]), ("", ""))
+        self.session_path().unlink()
+        self.run_hook(fixture("UserPromptSubmit", cwd="/home/user/projects/docs-site"), now=T0)
+        self.run_hook(fixture("PreToolUse_Edit", cwd="/" + "d" * self.BIG), now=T0 + 1)
+        s = self.read()
+        self.assertEqual((s["cwd"], s["project"], s["state"]), ("/home/user/projects/docs-site", "docs-site", "working"))
+
+    def test_the_longest_cwd_that_is_kept_and_the_shortest_that_is_not(self):
+        self.assertEqual(len(self.check("PreToolUse_Edit", cwd="/" + "d" * 4095)["cwd"]), 4096)
+        self.assertEqual(self.check("PreToolUse_Edit", cwd="/" + "d" * 4096)["cwd"], "")
+        s = self.check("PreToolUse_Edit", cwd="/a/" + "p" * 3000)
+        self.assertEqual(len(s["project"]), 3000)             # the project is a part of the cwd, so it is bounded by it (and kept, as ever)
+
+    def test_a_session_end_with_a_100_kb_cwd_writes_a_small_history_line(self):
+        self.run_hook(fixture("UserPromptSubmit"), now=T0)
+        started = time.monotonic()
+        self.run_hook(fixture("SessionEnd", cwd="/" + "d" * self.BIG), now=T0 + 1)
+        self.assertLess(time.monotonic() - started, 1.0)
+        lines = (self.state / "history" / f"{SID}.jsonl").read_text().splitlines()
+        self.assertLess(max(len(l) for l in lines), 2048)
+        self.assertEqual(json.loads(lines[-1])["state"], "ended")
+
+    def test_100_kb_in_every_other_string_of_a_payload(self):
+        big = "w" * self.BIG
+        cases = [
+            ("PreToolUse_Bash", {"tool_name": big}),
+            ("PreToolUse_Bash", {"tool_input": {"command": big}}),
+            ("PreToolUse_Read", {"tool_input": {"file_path": "/" + big}}),
+            ("PreToolUse_Read", {"tool_input": {"file_path": big + "/" + big}}),
+            ("PreToolUse_Read", {"tool_input": {"pattern": big}}),
+            ("PreToolUse_WebSearch", {"tool_input": {"query": big}}),
+            ("PreToolUse_Task", {"tool_input": {"description": big, "prompt": big}}),
+            ("PreToolUse_Read", {"tool_input": {"url": big}}),
+            ("PermissionRequest", {"tool_input": {"command": big}, "tool_name": big}),
+            ("Notification_permission_prompt", {"message": big}),
+            ("Notification_elicitation_dialog", {"message": big}),
+            ("Notification_idle_prompt", {"message": big}),
+            ("StopFailure", {"last_assistant_message": big, "error": big}),
+            ("Stop", {"last_assistant_message": big}),
+            ("UserPromptSubmit", {"prompt": big}),
+            ("PostToolUse", {"tool_response": {"stdout": big}}),
+            ("SubagentStart", {"agent_id": big, "agent_type": big}),
+            ("PreToolUse_Read_subagent", {"agent_id": big, "agent_type": big}),
+            ("SubagentStop", {"agent_id": big, "last_assistant_message": big}),
+            ("PermissionRequest_Write_subagent", {"agent_id": big, "agent_type": big, "tool_name": big}),
+            ("SessionStart", {"source": big}),
+            ("PreToolUse_Edit", {"permission_mode": big, "prompt_id": big, "hook_event_name_extra": big}),
+        ]
+        for name, top in cases:
+            with self.subTest(event=name, fields=",".join(top)):
+                self.check(name, **top)
+
+
 class Switch(HookCase):
     def test_with_no_usage_the_session_file_has_no_usage_key(self):
         (self.state).mkdir(exist_ok=True)

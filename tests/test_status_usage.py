@@ -368,17 +368,35 @@ class Incremental(UsageCase):
         self.assertEqual(seen[-1][0], 60 * 2)
         self.assertEqual(self.one(self.look())["total_tokens"], split_tokens(i=60, o=60, r=600))
 
-    def test_a_single_line_longer_than_the_budget_is_given_up_with_what_follows_and_the_reader_goes_on_after_it(self):
-        text = reply("m1", i=1, o=1, r=10, text="x" * 5000) + reply("m2", i=2, o=2, r=20)
-        self.write(text)
+    def test_a_single_line_longer_than_the_budget_is_read_whole_and_the_budget_is_not_exceeded_by_more_than_that_line(self):
+        first = reply("m1", i=1, o=1, r=10, text="x" * 5000)
+        second = reply("m2", i=2, o=2, r=20)
+        third = reply("m3", i=4, o=4, r=40)
+        self.write(first + second + third)
         self.session()
-        for _ in range(8):
+        s = self.one(self.look(CLAWD_USAGE_MAX_SCAN="1000"))
+        # the first look read the long response (counted, whole) and stopped at the end of its line: not at the end of the file
+        self.assertEqual(s["total_tokens"], split_tokens(i=1, o=1, r=10))
+        self.assertFalse(s["complete"])
+        self.assertEqual(self.cache_doc()["m"]["off"], len(first.encode()))
+        for _ in range(6):
             s = self.one(self.look(CLAWD_USAGE_MAX_SCAN="1000"))
             if s["complete"]:
                 break
         self.assertTrue(s["complete"], s)
-        self.append(reply("m3", i=4, o=4, r=40))
-        self.assertGreaterEqual(self.one(self.look(CLAWD_USAGE_MAX_SCAN="1000"))["total_tokens"]["input"], 4)    # what is appended later is read
+        self.assertEqual(s["total_tokens"], split_tokens(i=7, o=7, r=70))        # nothing was given up
+        self.append(reply("m4", i=8, o=8, r=80))
+        self.assertEqual(self.one(self.look(CLAWD_USAGE_MAX_SCAN="1000"))["total_tokens"]["input"], 15)
+
+    def test_a_line_longer_than_the_budget_that_is_still_being_written_is_waited_for(self):
+        first = reply("m1", i=1, o=1, r=10, text="x" * 5000)
+        self.write(first[:-1])                                                    # no newline yet
+        self.session()
+        s = self.one(self.look(CLAWD_USAGE_MAX_SCAN="1000"))
+        self.assertEqual(s["tokens"], 0)
+        self.assertEqual(self.cache_doc()["m"]["off"], 0)
+        self.append("\n")
+        self.assertEqual(self.one(self.look(CLAWD_USAGE_MAX_SCAN="1000"))["total_tokens"], split_tokens(i=1, o=1, r=10))
 
 
 class Damage(UsageCase):

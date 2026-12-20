@@ -33,6 +33,11 @@ the 14 (two measurements, one by the author and one by a reviewer; `jq` compiles
 Of the payload's `context_window` only `context_window_size` is ever there (the tokens in use are not in any payload), and it
 comes with `model` in the payloads of the tool events, Stop and SubagentStop.
 
+Every string the hook copies out of a payload is cut or refused, so that no value can slow it or make the session file too big for `clawd-status
+sessions` to read (a 100 KB `cwd` once took 6.9 s and wrote 200 KB): the tool name, the arguments, messages and details are cut to 400 characters before
+they are cut to 80, agent ids and types to 64, the `cwd` over 4096 characters counts as absent (the previous one is kept; `project` is a part of it) and the
+transcript path and model are bounded as below. The tests put 100 KB into each of them.
+
 The tool commands in `detail` are untrusted text. The hook folds control characters out of them, cuts them to 80 characters
 and escapes them for notifications. They are still your commands in a file: the state folder is owner-only.
 
@@ -648,7 +653,8 @@ It holds numbers, model names, one id for each file, the account's label and col
 
 A look reads a file again from its start when its inode changed (a replaced file), it is shorter than the offset (a truncated one), or, before it reads on, the byte before the offset is not a newline (a file emptied and written again under the same inode: a rewrite that happens to put a newline exactly there, or one regrown to exactly its old length, is not seen).
 It reads at most `CLAWD_USAGE_MAX_SCAN` bytes (default 128 MiB) in all, the lead's file first; a longer transcript is read on in steps over the
-next looks, and cuts the budget at a newline (a line longer than what is left is given up). A cache is written when something was read, when
+next looks, and cuts the budget at a newline. A single line longer than the budget is read whole, to its own newline and no further, so the budget is
+exceeded by that line and no more (a line whose newline is not written yet is waited for); nothing is given up, and the numbers stay right. A cache is written when something was read, when
 there was none, and at least every 5 minutes; one that is damaged is started again. A cache whose session is gone is kept for
 `CLAWD_USAGE_TTL` (24 h) from its last write, then deleted; a damaged one of a gone session is deleted at once. With `no-usage` the files and
 the folder are deleted by the next `clawd-status usage` or `clawd-status sessions` (the second does it with one test for the folder). The cost of a look: about 20 ms with nothing new (a `stat` of the files, two `jq` runs), about 60 ms with an answer
