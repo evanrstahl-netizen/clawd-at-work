@@ -181,9 +181,9 @@ one place stand side by side, or in a second row. Hover over a Clawd to read its
 **Subagents.** The detail line, and the place, are the session's own: what a subagent runs (`Bash · npm test`) is not shown as
 what the session is doing. The session goes to the meeting room when it starts subagents and stays there until each of them
 has begun to work, then goes back to its own station, and while it waits for its subagents it says `waiting on 2 subagents`.
-The hook keeps a record of each subagent (its type and what it is doing now), and `clawd-status sessions` reports it as the
-session's `agents` ([docs/INTERNALS.md](docs/INTERNALS.md#subagents-and-open-prompts)); this version of the widget only uses
-it for the meeting room.
+The hook keeps a record of each subagent (its type and what it is doing now). `clawd-status sessions` works out the session's
+place from them (the meeting room only while a subagent is being briefed), and what each subagent is doing is available to the
+widget as the session's `agents` ([docs/INTERNALS.md](docs/INTERNALS.md#subagents-and-open-prompts)).
 
 The window shows the time of day on your computer: dawn from 05:30, day from 08:00, dusk from 17:00 and night from 20:00.
 

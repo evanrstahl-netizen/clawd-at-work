@@ -775,6 +775,28 @@ class Overlay(StatusCase):
         self.assertEqual(self.status(), EMPTY)
         self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(["notes.txt", "a b"]))
 
+    def test_a_linked_approved_folder_is_not_swept_not_read_and_not_written(self):
+        # the folder of the memory is ours or it is nothing: a link to another folder is not followed, so nothing there is
+        # deleted (the sweep of the memories of sessions that are gone, nor the memory of a session found dead), read or written
+        elsewhere = self.tmp / "elsewhere-approved"
+        elsewhere.mkdir()
+        (elsewhere / sid(7)).write_text("1 1 1 x\n")                # the name of a session that has no file
+        (elsewhere / sid(8)).write_text("1 1 1 x\n")                # the name of a session whose process is gone, below
+        (self.state / "approved").symlink_to(elsewhere)
+        self.write_session(sid(8), pid=self.exited_pid(), pid_start="1")
+        self.assertEqual(self.status(), EMPTY)
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), sorted([sid(7), sid(8)]))
+        self.assertEqual((elsewhere / sid(7)).read_text(), "1 1 1 x\n")
+        # a prompt whose command runs: the approval is seen, and nothing is remembered through the link
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), sorted([sid(7), sid(8)]))
+        # and a memory that is only there through the link holds nothing: with the command gone it is `waiting` again
+        (elsewhere / SID).write_text(self.remembered(first=T0 - 3, seen=T0 - 3))
+        self.proc.remove(5001)
+        self.assertEqual(self.one()["state"], "waiting")
+
     def test_a_state_folder_that_cannot_be_written_still_shows_the_approval(self):
         self.ask()
         self.run_bash("git push origin main", tick(T0 - 50))
@@ -936,7 +958,10 @@ class Overlay(StatusCase):
         self.run_bash(sibling, tick(T0 - 50))
         self.assertUnchanged(self.one(), "waiting")                    # (a) a sibling stopping early must not match
         self.forget()
-        for command in ("echo 'x' < /dev/null", "grep -c 'a' < /dev/null; echo done", "cat < /dev/null' < /dev/null", prompt):
+        # the last of the case: a command that holds the wrapper's own tail, `' < /dev/null && pwd -P >| x`, and so has an end that
+        # looks like the real one in front of the real one (the first end would leave `x' < /dev/null && ...` for a file name)
+        for command in ("echo 'x' < /dev/null", "grep -c 'a' < /dev/null; echo done", "cat < /dev/null' < /dev/null", prompt,
+                        "echo a' < /dev/null && pwd -P >| x"):
             with self.subTest(command=command):                         # (b) the real command is still recognised
                 self.forget()
                 self.ask(command)
@@ -976,6 +1001,8 @@ class Overlay(StatusCase):
             "another option": [good[0], "-lc", script],
             "no option": [good[0], script],
             "the option last": [good[0], script, "-c"],
+            "an argument after the script": [good[0], "-c", script, "extra"],     # exactly three arguments, as captured
+            "options before the script": [good[0], "-l", "-c", script],
         }
         self.ask()
         for label, args in shapes.items():
