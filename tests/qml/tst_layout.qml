@@ -240,7 +240,8 @@ Item {
             show(list, selected);
             const office = one("office");
             const tags = named("clawdTag");
-            compare(tags.length, list.length, name + ": one tag per Clawd");
+            // one tag per Clawd: a lead each, and a subagent each (a bare `subagents` count makes that many, at the meeting table)
+            compare(tags.length, list.reduce(function (n, s) { return n + 1 + (s.subagents || 0); }, 0), name + ": one tag per Clawd");
             const labels = named("stationLabel").map(function (l) { return Object.assign(rectIn(office, l), { text: l.text }); });
             const rects = tags.map(function (t) { return rectIn(office, t); });
             for (let i = 0; i < rects.length; i++) {
@@ -529,11 +530,13 @@ Item {
             compare(room.width, 820);
             compare(room.height, 400);
             const clawds = named("clawd");
-            compare(clawds.length, 11);
+            compare(clawds.length, 14, "eleven leads and the three subagents of the meeting room");
             for (let i = 0; i < clawds.length; i++) {
                 const c = clawds[i];
                 verify(Number.isInteger(c.x) && Number.isInteger(c.y), "Clawd " + i + " is at " + c.x + ", " + c.y);
-                verify(c.x % 4 === 0 && c.y % 4 === 0, "Clawd " + i + " is off the 4 px grid: " + c.x + ", " + c.y);
+                // a lead stands on the room's 4 px grid; a subagent (2 px per cell) on its own 2 px
+                verify(c.x % c.spx === 0 || c.x % 2 === 0, "Clawd " + i + " is off the grid: " + c.x + ", " + c.y);
+                if (c.kind === "lead") verify(c.x % 4 === 0 && c.y % 4 === 0, "lead " + i + " is off the 4 px grid: " + c.x + ", " + c.y);
                 const shadow = collect(c, function (it) { return it.objectName === "clawdShadow"; })[0];
                 compare(shadow.width % c.spx, 0);
                 compare(shadow.height, c.spx);

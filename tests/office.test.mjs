@@ -1,24 +1,27 @@
-// Tests for package/contents/code/office.mjs: placement and sky.
-// Station coordinates, rows, offsets and minis are the ACT table of docs/reference/Office.dc.html; sky values are its
-// SKY table.
+// Tests for package/contents/code/office.mjs: the placement of the figures in a style, and the sky.
+// The classic style's lead places are the ACT table of docs/reference/Office.dc.html; sky values are its SKY table. Which
+// figures there are (leads, subagents, letters, numbers) is tests/figures.test.mjs's; where a style puts them is
+// tests/styles.test.mjs's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { place, sky } from '../package/contents/code/office.mjs';
+import { figuresOf, track } from '../package/contents/code/figures.mjs';
+import { STYLES, STYLE_ORDER, slotOf, capacity } from '../package/contents/code/styles.mjs';
+import { GOLD, BLUE, sess, NORMAL, STRESS, mulberry32, spriteBox, hitBox, clickable, checkCrowd } from './helpers/office_scenes.mjs';
 
-const GOLD = '#ffe08a';
-const BLUE = '#5aa9e6';
+const classic = STYLES.classic;
 
-function sess(id, station, extra = {}) {
-  return {
-    session_id: id,
-    project: 'project' in extra ? extra.project : 'proj-' + id,
-    station,
-    subagents: extra.subagents || 0,
-    account: extra.account || { label: 'Personal', color: GOLD },
-  };
+// Placement of a session list, as the widget does it.
+function placed(sessions, style = classic, options) {
+  return place(figuresOf(sessions, track(undefined, sessions)), style, options);
 }
 
-// One row per station: station, left, top, px, pose.
+// The leads only, in the order given: the figures of the sessions as if none had a subagent.
+function leadsOf(sessions, style = classic) {
+  return placed(sessions.map((s) => ({ ...s, agents: undefined, subagents: 0 })), style).figures;
+}
+
+// One row per lead station: station, left, top, px, pose (the shipped room's places).
 const TABLE = [
   ['think', 88, 184, 3, 'working'],
   ['read', 240, 184, 3, 'working'],
@@ -34,370 +37,286 @@ const TABLE = [
 ];
 
 for (const [station, left, top, px, pose] of TABLE) {
-  test(`station ${station}: left ${left}, top ${top}, px ${px}, pose ${pose}`, () => {
-    const out = place([sess('a', station, { project: 'my-project' })]);
+  test(`classic, lead at ${station}: left ${left}, top ${top}, px ${px}, pose ${pose}`, () => {
+    const out = leadsOf([sess('a', 'my-project', station)]);
     assert.equal(out.length, 1);
-    assert.deepEqual(out[0], {
-      session_id: 'a', left, top, px, pose, scarf: GOLD, short: 'my-project', minis: [],
-    });
+    assert.deepEqual([out[0].left, out[0].top, out[0].px, out[0].pose, out[0].kind], [left, top, px, pose, 'lead']);
   });
 }
 
 test('the output has exactly the documented keys', () => {
-  const out = place([sess('a', 'think', { subagents: 0 })]);
-  assert.deepEqual(Object.keys(out[0]).sort(),
-    ['left', 'minis', 'pose', 'px', 'scarf', 'session_id', 'short', 'top']);
+  const out = placed([sess('a', 'p', 'think', { agents: [['read']] })]);
+  assert.deepEqual(Object.keys(out).sort(), ['chipOnly', 'figures', 'overflow']);
+  const keys = ['accent', 'agentId', 'key', 'kind', 'label', 'left', 'letter', 'pose', 'project', 'px', 'scarf', 'sid', 'station', 'tagMode', 'top', 'z'];
+  for (const f of out.figures) assert.deepEqual(Object.keys(f).sort(), keys);
 });
 
-test('no sessions give an empty list', () => {
-  assert.deepEqual(place([]), []);
+test('no figures give an empty scene', () => {
+  assert.deepEqual(place([], classic), { figures: [], overflow: 0, chipOnly: false });
+  assert.deepEqual(place(undefined, 'classic'), { figures: [], overflow: 0, chipOnly: false });
 });
 
-test('order of the input is the order of the output', () => {
-  const out = place([sess('c', 'idle'), sess('a', 'think'), sess('b', 'done')]);
-  assert.deepEqual(out.map((o) => o.session_id), ['c', 'a', 'b']);
+test('a style given by its id, an unknown id (the default style) or a style object all work', () => {
+  const figs = figuresOf([sess('a', 'p', 'think')], undefined);
+  assert.deepEqual(place(figs, 'classic'), place(figs, classic));
+  assert.equal(place(figs, 'no such style').figures.length, 1);
+  assert.equal(place(figs).figures.length, 1);
 });
 
-test('back row: the second and third Clawd at a station step +80 px', () => {
-  const out = place([sess('a', 'read'), sess('b', 'read'), sess('c', 'read')]);
+test('order of the input is the order of the output: the leads first, then the subagents', () => {
+  const out = leadsOf([sess('c', 'p', 'idle'), sess('a', 'p', 'think'), sess('b', 'p', 'done')]);
+  assert.deepEqual(out.map((o) => o.sid), ['c', 'a', 'b']);
+  const mixed = placed([sess('a', 'p', 'think', { agents: [['read']] }), sess('b', 'p', 'done', { agents: [['bash']] })]).figures;
+  assert.deepEqual(mixed.map((o) => o.key), ['L:a', 'L:b', 'S:a:a-1', 'S:b:b-1']);
+  assert.deepEqual(mixed.map((o) => o.z), [4, 3, 2, 1], 'the first entry has the highest z');
+});
+
+test('subagents of a session that asks for a permission come before the others', () => {
+  const out = placed([sess('a', 'p', 'think', { agents: [['read'], ['bash', { waiting: true }], ['write']] })]).figures;
+  assert.deepEqual(out.map((o) => o.key), ['L:a', 'S:a:a-2', 'S:a:a-1', 'S:a:a-3']);
+});
+
+test('back row: the second and third lead at a station step +80 px', () => {
+  const out = leadsOf([sess('a', 'p', 'read'), sess('b', 'p', 'read'), sess('c', 'p', 'read')]);
   assert.deepEqual(out.map((o) => o.left), [240, 320, 400]);
   assert.ok(out.every((o) => o.top === 184 && o.px === 3));
 });
 
-test('front row: the second and third Clawd at a station step -100 px', () => {
-  const out = place([sess('a', 'done'), sess('b', 'done'), sess('c', 'done')]);
+test('front row: the second and third lead at a station step -100 px', () => {
+  const out = leadsOf([sess('a', 'p', 'done'), sess('b', 'p', 'done'), sess('c', 'p', 'done')]);
   assert.deepEqual(out.map((o) => o.left), [512, 412, 312]);
   assert.ok(out.every((o) => o.top === 304 && o.px === 4));
 });
 
 test('offsets count per station: different stations do not share a counter', () => {
-  const out = place([sess('a', 'read'), sess('b', 'write'), sess('c', 'read'), sess('d', 'write')]);
+  const out = leadsOf([sess('a', 'p', 'read'), sess('b', 'p', 'write'), sess('c', 'p', 'read'), sess('d', 'p', 'write')]);
   assert.deepEqual(out.map((o) => o.left), [240, 376, 320, 456]);
 });
 
-test('the error station is front row too: second Clawd steps -100, top stays 316', () => {
-  const out = place([sess('a', 'error'), sess('b', 'error')]);
+test('leads and subagents of one station have zones of their own, so they do not share a counter either', () => {
+  const out = placed([sess('a', 'p', 'read', { agents: [['read']] }), sess('b', 'p', 'read')]).figures;
+  assert.deepEqual(out.map((o) => [o.key, o.left]), [['L:a', 240], ['L:b', 320], ['S:a:a-1', slotLeft('read', 'sub', 0)]]);
+});
+
+function slotLeft(station, kind, k, style = classic) {
+  const s = slotOf(style.zones[station][kind], k);
+  return s.cx - 12 * s.px;
+}
+
+test('the error station is front row too: second lead steps -100, top stays 316', () => {
+  const out = leadsOf([sess('a', 'p', 'error'), sess('b', 'p', 'error')]);
   assert.deepEqual(out.map((o) => [o.left, o.top, o.px]), [[616, 316, 4], [516, 316, 4]]);
 });
 
-test('back row uses px 3 and front row uses px 4 for every station', () => {
-  const out = place(TABLE.map(([station], i) => sess('s' + i, station)));
-  for (const [i, [, , top, px]] of TABLE.entries()) {
-    assert.equal(out[i].px, px);
-    assert.equal(out[i].top, top);
-    assert.equal(out[i].px, top === 184 ? 3 : 4);
-  }
-});
-
-test('the second Clawd past an edge is still clamped to the scene: web stops at 748, waiting at 0', () => {
+test('the second lead past an edge is still clamped to the scene: web stops at 748, waiting at 0', () => {
   // web is at 688 and steps +80, but 24*3 = 72 wide sprites end at 820; waiting is at 40 and steps -100.
-  assert.deepEqual(place([sess('a', 'web'), sess('b', 'web')]).map((o) => o.left), [688, 748]);
-  assert.deepEqual(place([sess('a', 'waiting'), sess('b', 'waiting')]).map((o) => o.left), [40, 0]);
-  assert.deepEqual(place([sess('a', 'ready'), sess('b', 'ready')]).map((o) => o.left), [148, 48]);
-  assert.deepEqual(place([sess('a', 'bash'), sess('b', 'bash'), sess('c', 'bash')]).map((o) => o.left), [576, 656, 736]);
+  assert.deepEqual(leadsOf([sess('a', 'p', 'web'), sess('b', 'p', 'web')]).map((o) => o.left), [688, 748]);
+  assert.deepEqual(leadsOf([sess('a', 'p', 'waiting'), sess('b', 'p', 'waiting')]).map((o) => o.left), [40, 0]);
+  assert.deepEqual(leadsOf([sess('a', 'p', 'ready'), sess('b', 'p', 'ready')]).map((o) => o.left), [148, 48]);
+  assert.deepEqual(leadsOf([sess('a', 'p', 'bash'), sess('b', 'p', 'bash'), sess('c', 'p', 'bash')]).map((o) => o.left), [576, 656, 736]);
 });
 
-// ---- crowds: no Clawd is ever hidden behind another ----
-//
-// The list is most urgent first, and Office.qml stacks it that way: the first entry is drawn on top (its
-// z is highest), each later one underneath. So entry i is covered by entries 0..i-1 and by nothing else.
-//
-// What covers what is the REAL click box of a Clawd, not just its sprite: Office.qml's delegate (and its
-// MouseArea) is the 24 x 16 cell sprite plus a TAG_STRIP of 16 px below it (2 px gap, 14 px name tag). So an
-// upper Clawd's box reaches 16 px below its sprite and takes clicks that look like they land on the lower
-// Clawd's sprite. The rule is that at least a third of each Clawd's sprite, and of its whole click box, stays
-// free of the click boxes above it, and that no two Clawds share a position.
-
-const SCENE_W = 820;
-const SCENE_H = 400;
-const TAG_STRIP = 16; // keep equal to Office.qml's tagStrip and office.mjs's TAG_STRIP
-
-function spriteBox(o) {
-  return { x0: o.left, y0: o.top, x1: o.left + 24 * o.px, y1: o.top + 16 * o.px };
-}
-
-function hitBox(o) {
-  const b = spriteBox(o);
-  return { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 + TAG_STRIP };
-}
-
-// How much of `box` no box in `above` covers, as { seen, total } counted on a 2 px grid (every coordinate in
-// these layouts is even, so the count is exact).
-function free(box, above) {
-  let seen = 0;
-  let total = 0;
-  for (let y = box.y0; y < box.y1; y += 2) {
-    for (let x = box.x0; x < box.x1; x += 2) {
-      total++;
-      if (!above.some((a) => x >= a.x0 && x < a.x1 && y >= a.y0 && y < a.y1)) seen++;
-    }
-  }
-  return { seen, total };
-}
-
-// The share of entry i's sprite, and of its whole click box, that the click boxes of entries 0..i-1 leave free.
-function clickable(out, i) {
-  const above = out.slice(0, i).map(hitBox);
-  const sprite = free(spriteBox(out[i]), above);
-  const whole = free(hitBox(out[i]), above);
-  return { sprite: sprite.seen / sprite.total, whole: whole.seen / whole.total, spriteSeen: sprite.seen, spriteTotal: sprite.total, wholeSeen: whole.seen, wholeTotal: whole.total };
-}
-
-function checkCrowd(out, label) {
-  const keys = new Set();
-  out.forEach((o, i) => {
-    const b = spriteBox(o);
-    const where = `${label} #${i} (left ${o.left}, top ${o.top}, px ${o.px})`;
-    assert.ok(b.x0 >= 0 && b.x1 <= SCENE_W, `${where}: outside the scene sideways`);
-    assert.ok(b.y0 >= 0 && b.y1 <= SCENE_H, `${where}: sprite outside the scene`);
-    // The name tag stays in the scene too.
-    assert.ok(hitBox(o).y1 <= SCENE_H, `${where}: name tag outside the scene`);
-    assert.ok(o.px === 3 || o.px === 4, `${where}: px`);
-    const key = o.left + ',' + o.top;
-    assert.ok(!keys.has(key), `${where}: ${key} is taken by another Clawd`);
-    keys.add(key);
-    const c = clickable(out, i);
-    assert.ok(c.spriteSeen * 3 >= c.spriteTotal, `${where}: only ${c.sprite.toFixed(2)} of its sprite is clickable`);
-    assert.ok(c.wholeSeen * 3 >= c.wholeTotal, `${where}: only ${c.whole.toFixed(2)} of its click box is free`);
-  });
-}
-
-// A small seeded generator, so the random mixes are the same on every run.
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-test('idle, idle, idle, done: the done Clawd (512, 304) keeps a third of its sprite clickable', () => {
-  // A crowd of three Clawds on the couch step into the front row and their tag strips reach over `done`.
-  const out = place([sess('a', 'idle'), sess('b', 'idle'), sess('c', 'idle'), sess('d', 'done')]);
-  checkCrowd(out, 'idle-idle-idle-done');
-  const c = clickable(out, 3);
-  assert.ok(c.spriteSeen * 3 >= c.spriteTotal, `done: ${c.sprite.toFixed(2)} of its sprite is clickable`);
+test('subagents are drawn smaller than leads: 2 px per cell in classic, leads 3 or 4', () => {
+  const out = placed(NORMAL).figures;
+  for (const f of out) assert.equal(f.px, f.kind === 'sub' ? 2 : f.top < 250 ? 3 : 4, f.key);
 });
 
-test('random mixes of 2 to 17 sessions (seeded): every Clawd keeps a third of its real click box', () => {
-  const stations = TABLE.map((row) => row[0]).concat(['sideways', undefined]); // two of them fall back to the couch
-  const rand = mulberry32(20261219);
-  let worst = 1;
-  for (let run = 0; run < 300; run++) {
-    const n = 2 + Math.floor(rand() * 16); // 2..17
-    const sessions = [];
-    for (let i = 0; i < n; i++) sessions.push(sess('s' + i, stations[Math.floor(rand() * stations.length)], { subagents: Math.floor(rand() * 3) }));
-    const out = place(sessions);
-    assert.equal(out.length, n);
-    checkCrowd(out, `mix ${run} (${sessions.map((x) => x.station).join(',')})`);
-    for (let i = 0; i < n; i++) worst = Math.min(worst, clickable(out, i).sprite);
-  }
-  assert.ok(worst >= 1 / 3, `the least clickable sprite share was ${worst}`);
-});
-
-for (const station of ['waiting', 'web', 'ready', 'bash']) {
-  test(`5 sessions at ${station}: all inside the scene, all at different spots, each keeps a third clickable`, () => {
-    const sessions = [];
-    for (let i = 0; i < 5; i++) sessions.push(sess('s' + i, station));
-    const out = place(sessions);
-    assert.equal(out.length, 5);
-    checkCrowd(out, station);
-    // the most urgent one keeps the station's own spot, and every Clawd keeps the station's pose and size
-    const one = place([sess('a', station)])[0];
-    assert.deepEqual([out[0].left, out[0].top], [one.left, one.top]);
-    assert.ok(out.every((o) => o.pose === one.pose && o.px === one.px));
-  });
-}
-
-test('12 sessions on every station in turn: no spot is shared and every Clawd keeps a third clickable', () => {
-  const stations = TABLE.map((row) => row[0]);
-  const sessions = [];
-  for (let i = 0; i < 12; i++) sessions.push(sess('s' + i, stations[i % stations.length]));
-  checkCrowd(place(sessions), 'turns');
-});
-
-test('12 sessions at one station, in the back row and in the front row', () => {
-  for (const station of ['write', 'web', 'bash', 'waiting', 'ready', 'error', 'idle', 'meeting']) {
-    const sessions = [];
-    for (let i = 0; i < 12; i++) sessions.push(sess('s' + i, station));
-    checkCrowd(place(sessions), station);
-  }
-});
-
-test('12 sessions in three crowds at the edges of the scene', () => {
-  const sessions = [];
-  for (let i = 0; i < 5; i++) sessions.push(sess('w' + i, 'waiting'));
-  for (let i = 0; i < 4; i++) sessions.push(sess('e' + i, 'web'));
-  for (let i = 0; i < 3; i++) sessions.push(sess('b' + i, 'bash'));
-  checkCrowd(place(sessions), 'edges');
-});
-
-test('every order of the same crowd stays valid (the first entry is always on top)', () => {
-  const base = ['web', 'web', 'bash', 'bash', 'waiting', 'ready', 'ready', 'waiting', 'web', 'idle', 'done', 'error'];
-  for (let shift = 0; shift < base.length; shift++) {
-    const order = base.slice(shift).concat(base.slice(0, shift));
-    checkCrowd(place(order.map((st, i) => sess('s' + i, st))), 'shift ' + shift);
-  }
-});
-
-test('a crowd of 40 at one station still gets 40 different spots inside the scene', () => {
-  const sessions = [];
-  for (let i = 0; i < 40; i++) sessions.push(sess('s' + i, 'web'));
-  const out = place(sessions);
-  assert.equal(out.length, 40);
-  const keys = new Set(out.map((o) => o.left + ',' + o.top));
-  assert.equal(keys.size, 40);
-  for (const o of out) {
-    const b = spriteBox(o);
-    assert.ok(b.x0 >= 0 && b.x1 <= SCENE_W && b.y0 >= 0 && b.y1 <= SCENE_H, `${o.left},${o.top}`);
-    assert.ok(hitBox(o).y1 <= SCENE_H, `name tag of ${o.left},${o.top}`);
-  }
-});
-
-test('placement is the same on every call and does not depend on session ids', () => {
-  const mk = (prefix) => ['web', 'web', 'web', 'waiting', 'waiting', 'waiting'].map((st, i) => sess(prefix + i, st));
-  const a = place(mk('a')).map((o) => [o.left, o.top]);
-  const b = place(mk('zz')).map((o) => [o.left, o.top]);
-  assert.deepEqual(a, b);
-  assert.deepEqual(place(mk('a')).map((o) => [o.left, o.top]), a);
-});
-
-test('clamp honours sceneWidth and px', () => {
-  // front row: max left = 500 - 96 = 404; back row: 500 - 72 = 428.
-  assert.equal(place([sess('a', 'done')], 500)[0].left, 404);
-  assert.equal(place([sess('a', 'web')], 500)[0].left, 428);
-  assert.equal(place([sess('a', 'web')], 500)[0].top, 184);
-  // a scene narrower than a sprite pins everything at 0
-  assert.equal(place([sess('a', 'web')], 50)[0].left, 0);
-});
-
-test('test_many_sessions_stay_on_screen: 12 sessions at one station, all returned, all on screen', () => {
-  const sessions = [];
-  for (let i = 0; i < 12; i++) sessions.push(sess('s' + i, 'write'));
-  const out = place(sessions);
-  assert.equal(out.length, 12);
-  assert.deepEqual(out.map((o) => o.session_id), sessions.map((s) => s.session_id));
-  for (const o of out) {
-    assert.ok(o.left >= 0 && o.left <= 820 - 72, `left ${o.left}`);
-  }
-});
-
-test('many sessions in the front row also stay on screen', () => {
-  const sessions = [];
-  for (let i = 0; i < 12; i++) sessions.push(sess('s' + i, i % 2 ? 'waiting' : 'idle'));
-  const out = place(sessions);
-  assert.equal(out.length, 12);
-  for (const o of out) assert.ok(o.left >= 0 && o.left <= 820 - 96, `left ${o.left}`);
-});
-
-test('scarf is the account colour', () => {
-  const out = place([
-    sess('a', 'think', { account: { label: 'Personal', color: GOLD } }),
-    sess('b', 'think', { account: { label: 'Work', color: BLUE } }),
-  ]);
-  assert.deepEqual(out.map((o) => o.scarf), [GOLD, BLUE]);
-});
-
-test('short is the project cut to 12 characters, without an ellipsis', () => {
-  const name = (project) => place([sess('a', 'think', { project })])[0].short;
-  assert.equal(name('my-project'), 'my-project');
-  assert.equal(name('123456789012'), '123456789012');
-  assert.equal(name('1234567890123'), '123456789012');
-  assert.equal(name('demos playground'), 'demos playgr');
-  assert.equal(name('demo-site-api-and-more'), 'demo-site-ap');
-  assert.equal(name(''), '');
-});
-
-test('poses: meeting is briefing, waiting is waiting, idle is sleeping, the rest follow the station table', () => {
+test('the poses: a lead follows its station, a subagent works, is briefed (ready) or asks (waiting)', () => {
+  const out = placed(NORMAL).figures;
+  const pose = (key) => out.find((o) => o.key === key).pose;
+  assert.equal(pose('L:s1'), 'working');
+  assert.equal(pose('L:s2'), 'briefing');
+  assert.equal(pose('L:s3'), 'waiting');
+  assert.equal(pose('S:s1:s1-1'), 'working');
+  assert.equal(pose('S:s2:s2-1'), 'ready');
+  assert.equal(pose('S:s3:s3-2'), 'waiting');
   const poses = {};
-  for (const [station, , , , pose] of TABLE) poses[station] = place([sess('a', station)])[0].pose;
+  for (const [station] of TABLE) poses[station] = leadsOf([sess('a', 'p', station)])[0].pose;
   assert.deepEqual(poses, {
     think: 'working', read: 'working', write: 'working', bash: 'working', web: 'working',
     meeting: 'briefing', waiting: 'waiting', done: 'done', error: 'error', idle: 'sleeping', ready: 'ready',
   });
 });
 
-test('minis: one per subagent at left 252 + 50 i, top 336', () => {
-  const m = (n) => place([sess('a', 'meeting', { subagents: n })])[0].minis;
-  assert.deepEqual(m(0), []);
-  assert.deepEqual(m(1), [{ left: 252, top: 336 }]);
-  assert.deepEqual(m(2), [{ left: 252, top: 336 }, { left: 302, top: 336 }]);
-  assert.deepEqual(m(3), [{ left: 252, top: 336 }, { left: 302, top: 336 }, { left: 352, top: 336 }]);
+test('the tag mode: a lead always shows its project; subagents show their label until the scene is crowded, then the chip alone', () => {
+  const calm = placed(NORMAL);
+  assert.equal(calm.figures.length, 13);
+  assert.equal(calm.chipOnly, false);
+  assert.ok(calm.figures.every((f) => f.tagMode === 'full'));
+  const crowd = placed(STRESS);
+  assert.equal(crowd.figures.length, 30);
+  assert.equal(crowd.chipOnly, true);
+  assert.ok(crowd.figures.every((f) => f.tagMode === (f.kind === 'lead' ? 'full' : 'chip')));
+  // the threshold: 14 figures are not a crowd, 15 are (the option is for a test, the theme has the number)
+  const fourteen = [sess('a', 'p', 'think', { agents: Array.from({ length: 13 }, () => ['read']) })];
+  assert.equal(placed(fourteen).chipOnly, false);
+  fourteen[0].agents.push(fourteen[0].agents[0]);
+  fourteen[0].agents = fourteen[0].agents.map((a, i) => ({ ...a, id: 'x' + i }));
+  assert.equal(placed(fourteen).chipOnly, true);
+  assert.equal(placed(NORMAL, classic, { crowdThreshold: 12 }).chipOnly, true);
 });
 
-test('minis are capped at 3', () => {
-  for (const n of [4, 5, 9, 100]) {
-    const minis = place([sess('a', 'meeting', { subagents: n })])[0].minis;
-    assert.deepEqual(minis.map((x) => x.left), [252, 302, 352], `subagents ${n}`);
+test('the figures keep what figuresOf gave them: key, sid, label, scarf, chip', () => {
+  const sessions = [sess('a', 'docs-site', 'think', { agents: [['read']] })];
+  const book = track(undefined, sessions);
+  const figs = figuresOf(sessions, book);
+  const out = place(figs, classic).figures;
+  for (let i = 0; i < figs.length; i++) {
+    for (const k of ['key', 'kind', 'sid', 'agentId', 'station', 'pose', 'scarf', 'label', 'project', 'letter', 'accent']) assert.equal(out[i][k], figs[i][k], k);
   }
 });
 
-test('minis belong to the first meeting session only; a second one gets none', () => {
-  const out = place([
-    sess('a', 'meeting', { subagents: 2 }),
-    sess('b', 'meeting', { subagents: 3 }),
-  ]);
-  assert.equal(out[0].minis.length, 2);
-  assert.deepEqual(out[1].minis, []);
-  assert.deepEqual(out.map((o) => o.left), [400, 300]);
+// ---- crowds: no Clawd is ever hidden behind another ----
+//
+// The first figure is drawn on top (its z is highest), each later one underneath. So entry i is covered by entries 0..i-1 and
+// by nothing else. What covers what is the REAL click box of a Clawd (the helper's hitBox): its sprite plus a TAG_STRIP of 16 px.
+// The rule is that at least a third of each Clawd's sprite, and of its whole click box, stays free of the click boxes above
+// it, and that no two Clawds share a position.
+
+test('idle, idle, idle, done: the done Clawd (512, 304) keeps a third of its sprite clickable', () => {
+  // A crowd of three Clawds on the couch step into the front row and their tag strips reach over `done`.
+  const out = leadsOf([sess('a', 'p', 'idle'), sess('b', 'p', 'idle'), sess('c', 'p', 'idle'), sess('d', 'p', 'done')]);
+  checkCrowd(out, classic, 'idle-idle-idle-done');
 });
 
-test('the first meeting session owns the minis even when it has no subagents', () => {
-  // Only the first meeting session draws minis; a later one never does.
-  const out = place([sess('a', 'meeting', { subagents: 0 }), sess('b', 'meeting', { subagents: 2 })]);
-  assert.deepEqual(out.map((o) => o.minis), [[], []]);
-});
-
-test('subagents on a session that is not in the meeting room draw no minis', () => {
-  const out = place([sess('a', 'write', { subagents: 2 }), sess('b', 'waiting', { subagents: 1 })]);
-  assert.deepEqual(out.map((o) => o.minis), [[], []]);
-});
-
-test('a meeting session later in the list still gets the minis', () => {
-  const out = place([sess('a', 'think'), sess('b', 'meeting', { subagents: 1 })]);
-  assert.deepEqual(out[1].minis, [{ left: 252, top: 336 }]);
-});
-
-test('minis are not clamped or shifted by the Clawd offsets', () => {
-  const out = place([sess('a', 'meeting', { subagents: 3 })], 820);
-  assert.deepEqual(out[0].minis.map((x) => x.top), [336, 336, 336]);
-});
-
-test('bad subagents values count as zero', () => {
-  for (const subagents of [undefined, null, -2, 'x', NaN]) {
-    const s = sess('a', 'meeting');
-    s.subagents = subagents;
-    assert.deepEqual(place([s])[0].minis, [], String(subagents));
+test('random mixes of 2 to 17 sessions with subagents (seeded): every Clawd keeps a third of its real click box', () => {
+  const stations = TABLE.map((row) => row[0]).concat(['sideways', undefined]); // two of them fall back to the couch
+  const activities = ['brief', 'think', 'read', 'write', 'bash', 'web'];
+  const rand = mulberry32(20261219);
+  for (let run = 0; run < 300; run++) {
+    const n = 2 + Math.floor(rand() * 16); // 2..17
+    const sessions = [];
+    for (let i = 0; i < n; i++) {
+      const agents = [];
+      for (let k = Math.floor(rand() * 4); k > 0; k--) agents.push([activities[Math.floor(rand() * activities.length)], { waiting: rand() < 0.15 }]);
+      sessions.push(sess('s' + i, 'proj-' + i, stations[Math.floor(rand() * stations.length)], { agents }));
+    }
+    const out = placed(sessions).figures;
+    assert.equal(out.length, Math.min(classic.maxFigures, n + sessions.reduce((a, s) => a + s.agents.length, 0)));
+    checkCrowd(out, classic, `mix ${run}`);
   }
 });
 
-test('an unknown or missing station sits on the couch (idle) rather than crashing', () => {
-  const out = place([sess('a', 'sideways'), sess('b', undefined)]);
-  assert.deepEqual(out.map((o) => [o.pose, o.top, o.px]), [['sleeping', 284, 4], ['sleeping', 284, 4]]);
+for (const station of ['waiting', 'web', 'ready', 'bash']) {
+  test(`5 leads at ${station}: all inside the scene, all at different spots, each keeps a third clickable`, () => {
+    const sessions = [];
+    for (let i = 0; i < 5; i++) sessions.push(sess('s' + i, 'p' + i, station));
+    const out = leadsOf(sessions);
+    assert.equal(out.length, 5);
+    checkCrowd(out, classic, station);
+    // the most urgent one keeps the station's own spot, and every Clawd keeps the station's pose and size
+    const one = leadsOf([sess('a', 'p', station)])[0];
+    assert.deepEqual([out[0].left, out[0].top], [one.left, one.top]);
+    assert.ok(out.every((o) => o.pose === one.pose && o.px === one.px));
+  });
+}
+
+test('12 leads on every station in turn: no spot is shared and every Clawd keeps a third clickable', () => {
+  const stations = TABLE.map((row) => row[0]);
+  const sessions = [];
+  for (let i = 0; i < 12; i++) sessions.push(sess('s' + i, 'p' + i, stations[i % stations.length]));
+  checkCrowd(leadsOf(sessions), classic, 'turns');
 });
 
-test('a missing account falls back to the "Other" scarf colour', () => {
-  const s = sess('a', 'think');
-  delete s.account;
-  assert.equal(place([s])[0].scarf, '#c8ced4');
-});
-
-test('a scarf colour that is not #rrggbb falls back to the "Other" colour', () => {
-  for (const bad of ['gold', '#fff', '#12345', '#1234567', '#ggggggg', '', null, 7, {}, ['#ffe08a']]) {
-    const s = sess('a', 'think', { account: { label: 'X', color: bad } });
-    assert.equal(place([s])[0].scarf, '#c8ced4', String(bad));
+test('12 leads at one station, in the back row and in the front row', () => {
+  for (const station of ['write', 'web', 'bash', 'waiting', 'ready', 'error', 'idle', 'meeting']) {
+    const sessions = [];
+    for (let i = 0; i < 12; i++) sessions.push(sess('s' + i, 'p' + i, station));
+    checkCrowd(leadsOf(sessions), classic, station);
   }
-  assert.equal(place([sess('a', 'think', { account: { label: 'X', color: '#AbCdEf' } })])[0].scarf, '#AbCdEf');
+});
+
+test('12 leads in three crowds at the edges of the scene', () => {
+  const sessions = [];
+  for (let i = 0; i < 5; i++) sessions.push(sess('w' + i, 'p', 'waiting'));
+  for (let i = 0; i < 4; i++) sessions.push(sess('e' + i, 'p', 'web'));
+  for (let i = 0; i < 3; i++) sessions.push(sess('b' + i, 'p', 'bash'));
+  checkCrowd(leadsOf(sessions), classic, 'edges');
+});
+
+test('every order of the same crowd stays valid (the first entry is always on top)', () => {
+  const base = ['web', 'web', 'bash', 'bash', 'waiting', 'ready', 'ready', 'waiting', 'web', 'idle', 'done', 'error'];
+  for (let shift = 0; shift < base.length; shift++) {
+    const order = base.slice(shift).concat(base.slice(0, shift));
+    checkCrowd(leadsOf(order.map((st, i) => sess('s' + i, 'p', st))), classic, 'shift ' + shift);
+  }
+});
+
+test('a crowd of 40 at one station still gets 40 different spots inside the scene', () => {
+  const sessions = [];
+  for (let i = 0; i < 40; i++) sessions.push(sess('s' + i, 'p', 'web'));
+  const out = leadsOf(sessions);
+  assert.equal(out.length, 40);
+  assert.equal(new Set(out.map((o) => o.left + ',' + o.top)).size, 40);
+  for (const o of out) {
+    const b = spriteBox(o);
+    assert.ok(b.x0 >= 0 && b.x1 <= 820 && b.y0 >= 0 && b.y1 <= 400, `${o.left},${o.top}`);
+    assert.ok(hitBox(o).y1 <= 400, `name tag of ${o.left},${o.top}`);
+  }
+});
+
+test('placement is the same on every call and does not depend on session ids', () => {
+  const mk = (prefix) => ['web', 'web', 'web', 'waiting', 'waiting', 'waiting'].map((st, i) => sess(prefix + i, 'p', st, { agents: [['read'], ['brief']] }));
+  const where = (sessions) => placed(sessions).figures.map((o) => [o.left, o.top]);
+  assert.deepEqual(where(mk('a')), where(mk('zz')));
+  assert.deepEqual(where(mk('a')), where(mk('a')));
+});
+
+test('a scene narrower than a sprite pins everything at 0 and the width is the style\'s', () => {
+  const narrow = { ...classic, width: 50 };
+  assert.equal(place(figuresOf([sess('a', 'p', 'web')], undefined), narrow).figures[0].left, 0);
+  const small = { ...classic, width: 500 };
+  assert.equal(place(figuresOf([sess('a', 'p', 'done')], undefined), small).figures[0].left, 404);   // 500 - 96
+  assert.equal(place(figuresOf([sess('a', 'p', 'web')], undefined), small).figures[0].left, 428);     // 500 - 72
 });
 
 test('place does not modify its input', () => {
-  const input = [sess('a', 'meeting', { subagents: 2 }), sess('b', 'read')];
-  const copy = JSON.parse(JSON.stringify(input));
-  place(input);
-  assert.deepEqual(input, copy);
+  const sessions = [sess('a', 'p', 'meeting', { agents: [['brief'], ['brief']] }), sess('b', 'p', 'read')];
+  const figs = figuresOf(sessions, track(undefined, sessions));
+  const copy = JSON.parse(JSON.stringify(figs));
+  place(figs, classic);
+  assert.deepEqual(figs, copy);
+});
+
+test('more figures than the style draws: the first maxFigures are drawn (leads first) and the rest are counted', () => {
+  const sessions = [sess('a', 'p', 'think', { agents: Array.from({ length: 64 }, (_, i) => [['read', 'write', 'bash'][i % 3]]) })];
+  const many = [sessions[0], sess('b', 'p', 'read', { agents: Array.from({ length: 64 }, () => ['web']) })];
+  const out = placed(many);
+  assert.equal(out.figures.length, classic.maxFigures);
+  assert.equal(out.overflow, 2 + 128 - classic.maxFigures);
+  assert.deepEqual(out.figures.slice(0, 2).map((f) => f.kind), ['lead', 'lead']);
+  checkCrowd(out.figures, classic, 'over the cap');
+  // exactly at the cap there is no overflow
+  const exact = [sess('a', 'p', 'think', { agents: Array.from({ length: classic.maxFigures - 1 }, () => ['read']) })];
+  assert.equal(placed(exact).overflow, 0);
+  assert.equal(placed(exact).figures.length, classic.maxFigures);
+});
+
+test('a lead is never dropped for a subagent: with more sessions than the cap, only leads are drawn', () => {
+  const sessions = [];
+  for (let i = 0; i < classic.maxFigures + 5; i++) sessions.push(sess('s' + i, 'p', ['think', 'done', 'idle', 'read'][i % 4], { agents: [['read']] }));
+  const out = placed(sessions);
+  assert.equal(out.figures.length, classic.maxFigures);
+  assert.ok(out.figures.every((f) => f.kind === 'lead'));
+  assert.equal(out.overflow, 2 * (classic.maxFigures + 5) - classic.maxFigures);
+});
+
+test('placing 40 figures takes a few milliseconds at most', () => {
+  const sessions = STRESS.concat([
+    sess('s7', 'p7', 'idle', { agents: [['web'], ['web'], ['read'], ['bash']] }),
+    sess('s8', 'p8', 'read', { agents: [['read'], ['read'], ['bash'], ['think']] }),
+  ]);
+  const figs = figuresOf(sessions, track(undefined, sessions));
+  for (const id of STYLE_ORDER) {
+    const style = STYLES[id];
+    for (let i = 0; i < 20; i++) place(figs, style);   // warm up
+    const runs = 200;
+    const t0 = process.hrtime.bigint();
+    for (let i = 0; i < runs; i++) place(figs, style);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6 / runs;
+    assert.ok(ms < 8, `${id}: ${ms.toFixed(2)} ms for ${Math.min(figs.length, style.maxFigures)} figures`);
+    if (process.env.CLAWD_TIMINGS) console.log(`place ${id}: ${ms.toFixed(2)} ms`);
+  }
 });
 
 // ---- sky ----

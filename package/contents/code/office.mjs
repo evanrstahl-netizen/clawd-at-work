@@ -1,59 +1,28 @@
-// Placement of Clawds in the office, and the sky behind the window.
+// Placement of the figures in the office, and the sky behind the windows.
 //
-// Pure logic for the office in the popup; Office.qml binds it. Plain ECMAScript only:
-// this file is imported from QML (Qt 6 V4 engine), so no Node or DOM APIs, and the only
-// import is the colour table next to it; named exports only.
-import { colors } from './theme.mjs';
+// Pure logic for the office in the popup; Office.qml binds it. Plain ECMAScript only: this file is imported from QML (Qt 6 V4
+// engine), so no Node or DOM APIs; named exports only. Which figures there are is figures.mjs's, where they may stand is the
+// style's (styles.mjs); this file puts one on the other.
+import { office as officeTheme } from './theme.mjs';
+import { styleOf, slotOf, SPRITE_WIDTH, SPRITE_HEIGHT, FEET_ROW } from './styles.mjs';
+import { FALLBACK_STATION } from './figures.mjs';
 
-// station -> [pose, left, top]. Back row (top 184) draws at 3 px per sprite pixel,
-// front row (top > 250) at 4 px, as in the design reference (docs/reference/Office.dc.html).
-const STATIONS = {
-  think: ['working', 88, 184],
-  read: ['working', 240, 184],
-  write: ['working', 376, 184],
-  bash: ['working', 576, 184],
-  web: ['working', 688, 184],
-  meeting: ['briefing', 400, 304],
-  waiting: ['waiting', 40, 304],
-  ready: ['ready', 148, 304],
-  done: ['done', 512, 304],
-  error: ['error', 616, 316],
-  idle: ['sleeping', 720, 284],
-};
-// A station name that is missing or unknown sits on the couch, the quietest place.
-const FALLBACK_STATION = 'idle';
-
-const SPRITE_WIDTH = 24; // grid cells
-const SPRITE_HEIGHT = 16; // grid cells
-const SCENE_HEIGHT = 400;
-// A Clawd's click box is its sprite plus this many px below it: the name tag (a 2 px gap and a 14 px tag; the
-// sprite's own bottom row is empty, so the tag still stands 6 to 8 px under the feet). Office.qml's delegate is
-// `spriteH + tagStrip` tall and its MouseArea fills it (tagStrip = tagGap + tagHeight = 2 + 14 there); keep the two
-// numbers equal. The strip of a front-row Clawd ends at y = 384, where the station labels at the bottom of the scene begin.
-const TAG_STRIP = 16;
-const MINI_FIRST_LEFT = 252;
-const MINI_STEP = 50;
-const MINI_TOP = 336;
-const MINI_MAX = 3;
-const SHORT_LENGTH = 12;
-const OTHER_COLOR = colors.otherAccount; // an account that is not in accounts.json
-const HEX_COLOR = /^#[0-9a-fA-F]{6}$/; // the only colour spelling the scarf accepts (accounts.json can hold anything)
-
-function hasStation(name) {
-  return Object.prototype.hasOwnProperty.call(STATIONS, name);
-}
+// A Clawd's click box is its sprite plus this many px below it: the name tag (a 2 px gap and a 14 px tag; the sprite's own
+// bottom row is empty, so the tag still stands 6 to 8 px under the feet). Office.qml's delegate is `spriteH + tagStrip` tall
+// and its MouseArea fills it (tagStrip = tagGap + tagHeight = 2 + 14 there); keep the two numbers equal. The strip of a
+// front-row Clawd ends where the station labels at the bottom of the scene begin.
+export const TAG_STRIP = 16;
 
 // --- crowds ---
 //
-// The n-th Clawd at a station would stand n steps from it (+80 px in the back row, -100 px in the front row),
-// but a crowd runs out of scene at the edges, and clamping every extra Clawd to the edge piled them on one
-// spot. So the list is placed in order, as a stack: entry 0 is on top (Office.qml gives it the highest z) and
-// each later entry underneath. Each one takes its own slot when at least a third of its box stays uncovered
-// by the click boxes of the entries before it (sprite plus name tag strip, as Office.qml's MouseArea sees them),
-// which is also what the first and second Clawd at a station always get. When the
-// slot does not fit it steps back toward the interior of the scene, 4 px (one grid unit) at a time, and when
-// that row is full it moves to a second row, half a sprite lower (back row) or higher (front row). A Clawd
-// keeps the station's px, so a crowd never changes size. Plain loops on small lists: no allocation of note.
+// The k-th figure of a zone stands at the zone's k-th place. A crowd runs out of places, and out of scene at the edges, and
+// clamping every extra Clawd to the edge piled them on one spot. So the figures are placed in order, as a stack: entry 0 is on
+// top (Office.qml gives it the highest z) and each later entry underneath. Each one takes its own place when at least a third
+// of its box stays uncovered by the click boxes of the entries before it (sprite plus name tag strip, as Office.qml's
+// MouseArea sees them), which is also what the first places of a zone always get. When the place does not fit it steps back
+// toward the interior of the scene, 4 px (one grid unit) at a time, and when that row is full it moves to a second row, half
+// a sprite lower or higher (the zone's `grow`). A Clawd keeps its zone's px, so a crowd never changes size. Plain loops on
+// small lists: no allocation of note.
 const VISIBLE_SHARE = 1 / 3; // of a Clawd's box that must stay uncovered
 const SCAN_STEP = 4; // px: one grid unit
 const MAX_ROWS = 8; // extra rows tried before the least covered spot is taken
@@ -90,24 +59,25 @@ function uncoveredArea(box, above) {
   return area;
 }
 
-// Where the Clawd with its slot at `slot` (already inside the scene) goes, given the click boxes in `above`
-// (each one sprite plus TAG_STRIP). A third of this Clawd's sprite and a third of its own click box must stay free.
-function findSpot(slot, top, px, maxLeft, above, sceneHeight) {
+// Where the Clawd with its place at `slot` (a left edge already inside the scene) and `top` goes, given the click boxes in
+// `above` (each one sprite plus TAG_STRIP). A third of this Clawd's sprite and a third of its own click box must stay free.
+function findSpot(slot, top, px, maxLeft, above, style, grow) {
   const w = SPRITE_WIDTH * px;
   const h = SPRITE_HEIGHT * px;
   const need = w * h * VISIBLE_SHARE; // of the sprite
   const needBox = w * (h + TAG_STRIP) * VISIBLE_SHARE; // of the whole click box
-  const rowShift = (top > 250 ? -1 : 1) * (h / 2); // toward the free band between the two rows
+  const rowShift = grow * (h / 2); // toward the free band between the rows
   const inward = slot * 2 > maxLeft ? -1 : 1; // toward the middle of the scene
   const taken = {};
   for (let i = 0; i < above.length; i++) taken[above[i].x0 + ',' + above[i].y0] = true;
 
   let best = null; // the least covered free spot, if nothing reaches `need`
-  for (let row = 0; row <= MAX_ROWS; row++) {
-    const y = top + row * rowShift;
-    if (y < 0 || y + h > sceneHeight) break;
-    // The name tag must stay in the scene too (every station's own row leaves room for it).
-    if (y + h + TAG_STRIP > sceneHeight) break;
+  for (let r = 0; r <= MAX_ROWS; r++) {
+    const y = top + r * rowShift;
+    if (y < 0 || y + h > style.height) break;
+    // The name tag must stay in the scene too (every zone's own row leaves room for it).
+    if (y + h + TAG_STRIP > style.height) break;
+    if (r > 0 && y + FEET_ROW * px < style.minFeet) break; // not up the back wall
     const lefts = [slot];
     for (let d = SCAN_STEP; slot + inward * d >= 0 && slot + inward * d <= maxLeft; d += SCAN_STEP) lefts.push(slot + inward * d);
     for (let d = SCAN_STEP; slot - inward * d >= 0 && slot - inward * d <= maxLeft; d += SCAN_STEP) lefts.push(slot - inward * d);
@@ -124,52 +94,63 @@ function findSpot(slot, top, px, maxLeft, above, sceneHeight) {
   return { left: slot, top: top }; // a scene too small for even one row: nothing better exists
 }
 
-// sessions: the array from `clawd-status sessions`, most urgent first. Returns one
-// entry per session, in the same order. The first entry is the one drawn on top.
-export function place(sessions, sceneWidth = 820) {
-  const width = isFinite(Number(sceneWidth)) ? Number(sceneWidth) : 820;
-  const used = {}; // station -> how many Clawds already stand there
-  let minisGiven = false; // only the first meeting session draws minis
-  const out = [];
-  const above = []; // click boxes of the entries placed so far
-  const list = sessions || [];
+// The zone a figure of `kind` at `station` uses in `style`, with its name: its own, else (a station the style does not give
+// that kind) the meeting table for a subagent and the couch for a lead.
+function zoneOf(style, station, kind) {
+  const z = style.zones;
+  if (Object.prototype.hasOwnProperty.call(z, station) && z[station][kind]) return { zone: z[station][kind], name: station + ':' + kind };
+  const name = kind === 'sub' ? 'meeting' : FALLBACK_STATION;
+  return { zone: z[name][kind], name: name + ':' + kind };
+}
+
+// figures: the list from figures.mjs's figuresOf(); style: a style of styles.mjs or its id. Returns
+//   { figures, overflow, chipOnly }
+// `figures` has one entry per figure drawn, the first on top (it gets the highest z): the leads in the order given, then the
+// subagents whose session asks for a permission first, then the other subagents in the order given. Each is
+//   { key, kind, sid, agentId, station, pose, scarf, label, project, letter, accent, left, top, px, z, tagMode }
+// where left and top are the sprite's corner in the scene and `tagMode` is 'full' (the tag says the label) or 'chip' (the tag
+// is the chip alone: a subagent's tag in a crowded scene). `overflow` is how many figures are left out because the style draws
+// at most `maxFigures`; `chipOnly` says whether the scene counts as crowded.
+export function place(figures, style, options) {
+  const st = typeof style === 'string' || style === undefined || style === null ? styleOf(style) : style;
+  const threshold = options && isFinite(Number(options.crowdThreshold)) ? Number(options.crowdThreshold) : officeTheme.crowdThreshold;
+  const list = figures || [];
+  const leads = [];
+  const asking = [];
+  const others = [];
   for (let i = 0; i < list.length; i++) {
-    const s = list[i];
-    const station = hasStation(s.station) ? s.station : FALLBACK_STATION;
-    const spec = STATIONS[station];
-    const front = spec[2] > 250;
-    const px = front ? 4 : 3;
-    const n = used[station] || 0;
-    used[station] = n + 1;
-    // The n-th Clawd at a station steps +80 px (back row) or -100 px (front row), kept on the scene;
-    // findSpot moves it on when that spot would hide it.
-    const maxLeft = Math.max(0, width - SPRITE_WIDTH * px);
-    const slot = Math.max(0, Math.min(spec[1] + n * (front ? -100 : 80), maxLeft));
-    const spot = findSpot(slot, spec[2], px, maxLeft, above, SCENE_HEIGHT);
+    if (list[i].kind === 'lead') leads.push(list[i]);
+    else if (list[i].station === 'waiting') asking.push(list[i]);
+    else others.push(list[i]);
+  }
+  const ordered = leads.concat(asking, others);
+  const drawn = ordered.length > st.maxFigures ? ordered.slice(0, st.maxFigures) : ordered;
+  const chipOnly = drawn.length > threshold;
+
+  const used = {}; // station + kind -> how many figures already stand in that zone
+  const above = []; // click boxes of the entries placed so far
+  const out = [];
+  for (let i = 0; i < drawn.length; i++) {
+    const f = drawn[i];
+    const at = zoneOf(st, f.station, f.kind);
+    const z = at.zone;
+    const n = used[at.name] || 0;
+    used[at.name] = n + 1;
+    const slot = slotOf(z, n);
+    const w = SPRITE_WIDTH * slot.px;
+    const maxLeft = Math.max(0, st.width - w);
+    const left0 = Math.max(0, Math.min(slot.cx - w / 2, maxLeft));
+    const spot = findSpot(left0, slot.feet - FEET_ROW * slot.px, slot.px, maxLeft, above, st, z.grow);
     // The click box, not just the sprite: the name tag strip below it takes clicks too.
-    above.push({ x0: spot.left, y0: spot.top, x1: spot.left + SPRITE_WIDTH * px, y1: spot.top + SPRITE_HEIGHT * px + TAG_STRIP });
-    const left = spot.left;
-    const top = spot.top;
-
-    const minis = [];
-    if (station === 'meeting' && !minisGiven) {
-      minisGiven = true;
-      const subs = Math.max(0, Math.min(MINI_MAX, Math.floor(Number(s.subagents) || 0)));
-      for (let k = 0; k < subs; k++) minis.push({ left: MINI_FIRST_LEFT + MINI_STEP * k, top: MINI_TOP });
-    }
-
+    above.push({ x0: spot.left, y0: spot.top, x1: spot.left + w, y1: spot.top + SPRITE_HEIGHT * slot.px + TAG_STRIP });
     out.push({
-      session_id: s.session_id,
-      left: left,
-      top: top,
-      px: px,
-      pose: spec[0],
-      scarf: s.account && typeof s.account.color === 'string' && HEX_COLOR.test(s.account.color) ? s.account.color : OTHER_COLOR,
-      short: String(s.project === undefined || s.project === null ? '' : s.project).slice(0, SHORT_LENGTH),
-      minis: minis,
+      key: f.key, kind: f.kind, sid: f.sid, agentId: f.agentId, station: f.station, pose: f.pose, scarf: f.scarf, label: f.label,
+      project: f.project, letter: f.letter, accent: f.accent,
+      left: spot.left, top: spot.top, px: slot.px, z: drawn.length - i,
+      tagMode: f.kind === 'sub' && chipOnly ? 'chip' : 'full',
     });
   }
-  return out;
+  return { figures: out, overflow: ordered.length - drawn.length, chipOnly: chipOnly };
 }
 
 // The window's sky for the local time of `date` (now when omitted). Values are the

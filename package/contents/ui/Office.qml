@@ -2,7 +2,7 @@
 //
 // Layers, bottom to top: the room (office.svg), the window's sky and skyline painted over its frame (the
 // rectangles of skyparts.js, coloured by sky() for the local time), the window's mullions, the station labels,
-// the subagents' minis, and the Clawds. Placement and the sky are office.mjs's; this file only binds them.
+// and the Clawds (a lead and each subagent). Placement and the sky are office.mjs's; this file only binds them.
 //
 // Animation budget: nothing here moves or ticks while the popup is closed or quiet mode is on.
 // `running` is that condition; the Clawds' walks (Behavior on x and y) are enabled only while it is true, so a
@@ -12,6 +12,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import "../code/office.mjs" as OfficeLogic
+import "../code/figures.mjs" as Figures
+import "../code/styles.mjs" as Styles
 import "../code/skyparts.js" as SkyParts
 import "../code/format.mjs" as Format
 import "../code/theme.mjs" as Theme
@@ -19,8 +21,11 @@ import "../code/theme.mjs" as Theme
 Item {
     id: office
 
-    // The backend's session array (most urgent first), and the popup's state.
+    // The backend's session array (most urgent first), and the popup's state. `book` is the office's memory between polls: the
+    // letter of each session and the number of each subagent (figures.mjs); the session list reads it too.
     property var sessions: []
+    property var book: Figures.emptyBook()
+    readonly property var style: Styles.styleOf("classic")
     property bool popupOpen: false
     property bool quiet: false
     property string selectedId: ""
@@ -36,8 +41,6 @@ Item {
     property var skyNow: OfficeLogic.sky(new Date())
     // session_id -> the session record, for tooltips and accessible names
     property var byId: ({})
-    // The subagents' minis, [{left, top, scarf}], at most 3
-    property var minis: []
     property string placementKey: ""
     property string inputKey: ""
     // The scene has rounded corners (8 px). Qt Quick cannot clip to a radius, so the four corners are
@@ -87,35 +90,35 @@ Item {
     function syncSessions() {
         const map = {};
         let input = "";
+        book = Figures.track(book, sessions);
         for (let i = 0; i < sessions.length; i++) {
             const s = sessions[i];
             map[s.session_id] = s;
-            input += s.session_id + "|" + s.station + "|" + s.subagents + "|" + (s.account ? s.account.color : "") + "|" + s.project + "\n";
+            input += s.session_id + "|" + s.station + "|" + s.subagents + "|" + (s.account ? s.account.color : "") + "|" + s.project;
+            if (Array.isArray(s.agents)) {
+                for (let k = 0; k < s.agents.length; k++) input += "|" + s.agents[k].id + ":" + s.agents[k].activity + ":" + s.agents[k].waiting;
+            }
+            input += "\n";
         }
         byId = map;
         if (input === inputKey) return;         // only ages and details moved: nothing to place again
         inputKey = input;
 
-        const placed = OfficeLogic.place(sessions, width);
+        const placed = OfficeLogic.place(Figures.figuresOf(sessions, book), style).figures;
         const key = JSON.stringify(placed);
         if (key === placementKey) return;
         placementKey = key;
 
-        const mini = [];
         const keep = {};
         for (let i = 0; i < placed.length; i++) {
             const p = placed[i];
-            keep[p.session_id] = true;
-            for (let k = 0; k < p.minis.length; k++) {
-                // The minis wear their lead's scarf: place() gives them only a position.
-                mini.push({ left: p.minis[k].left, top: p.minis[k].top, scarf: p.scarf });
-            }
-            // place() stacks its list: the first entry is on top, so it gets the highest z (and none is under the minis).
-            const row = { sid: p.session_id, posX: p.left, posY: p.top, spx: p.px, pose: p.pose, scarf: p.scarf, shortName: p.short,
-                          zi: placed.length - i };
+            keep[p.key] = true;
+            // place() stacks its list: the first entry is on top, so it gets the highest z.
+            const row = { key: p.key, sid: p.sid, kind: p.kind, posX: p.left, posY: p.top, spx: p.px, pose: p.pose, scarf: p.scarf, shortName: p.label,
+                          zi: p.z };
             let at = -1;
             for (let j = 0; j < clawdModel.count; j++) {
-                if (clawdModel.get(j).sid === p.session_id) {
+                if (clawdModel.get(j).key === p.key) {
                     at = j;
                     break;
                 }
@@ -124,9 +127,8 @@ Item {
             else clawdModel.set(at, row);
         }
         for (let j = clawdModel.count - 1; j >= 0; j--) {
-            if (!keep[clawdModel.get(j).sid]) clawdModel.remove(j);
+            if (!keep[clawdModel.get(j).key]) clawdModel.remove(j);
         }
-        minis = mini;
     }
 
     // --- the room ---
@@ -215,22 +217,6 @@ Item {
         }
     }
 
-    // --- the subagents of a briefing lead ---
-
-    Repeater {
-        model: office.minis
-        delegate: ClawdSprite {
-            id: mini
-            required property var modelData
-            x: modelData.left
-            y: modelData.top
-            pose: "working"
-            px: 2
-            scarf: mini.modelData.scarf
-            running: office.running
-        }
-    }
-
     // --- one Clawd per session ---
 
     Repeater {
@@ -238,7 +224,9 @@ Item {
         delegate: Item {
             id: clawd
             objectName: "clawd"
+            required property string key
             required property string sid
+            required property string kind
             required property real posX
             required property real posY
             required property int spx

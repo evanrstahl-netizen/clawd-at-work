@@ -82,6 +82,22 @@ export const sizes = {
   colEnded: 130,  // and its "ended 2 h 5 m ago"
 };
 
+// The session accents: the second cue, after the scarf (the account), that ties a lead and its subagents together. Each
+// session gets a letter (A, B, C ...) when the widget first sees it; the letter picks the accent (the seventh session
+// wears the first accent again, with its own letter). They are chosen to stay clear of the two default scarf colours
+// (gold, blue), of Clawd's orange and of the state colours, and bright enough for the dark chip text and for the name
+// tag's dark ground (tests/theme.test.mjs measures both).
+export const accents = ['#ff6fb1', '#4de3a8', '#b48cff', '#c8ef4a', '#35d0e0', '#f4f4f4'];
+
+// The office's numbers that are not a picture's geometry (that is code/styles.mjs).
+export const office = {
+  crowdThreshold: 14,   // above this many figures in the scene a subagent's tag is its chip alone (the name is in its tooltip)
+  walkMs: 1400,         // a Clawd's walk from one place to another
+  leaveMs: 1500,        // how long a finished subagent is given to reach the door before it is taken out of the scene
+  agentLines: 8,        // how many agent lines an opened session row shows before it says "and N more"
+  agentLine: 22,        // the height of one agent line
+};
+
 // How long the pointer rests on something before its tooltip shows (milliseconds)
 export const delays = {
   tooltip: 400,
