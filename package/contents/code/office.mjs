@@ -12,6 +12,13 @@ import { FALLBACK_STATION } from './figures.mjs';
 // and its MouseArea fills it (tagStrip = tagGap + tagHeight = 2 + 14 there); keep the two numbers equal. The strip of a
 // front-row Clawd ends where the station labels at the bottom of the scene begin.
 export const TAG_STRIP = 16;
+export const TAG_GAP = 2;               // the space between a sprite's box and its tag
+export const TAG_HEIGHT = TAG_STRIP - TAG_GAP;
+const TAG_CHIP_ONLY = 14;               // the width of a tag that is a chip alone
+const TAG_SUB_MAX = 44;                 // the widest tag of a subagent
+const TAG_TEXT_X = 15;                  // where the text of a tag starts (the chip is 12 px wide, 1 px from the edge)
+const TAG_PAD_RIGHT = 4;
+const CHAR_WIDTH = 6.5;                 // px per character of an 11 px label, widest ordinary letters (Office.qml measures the real text)
 
 // --- crowds ---
 //
@@ -23,6 +30,10 @@ export const TAG_STRIP = 16;
 // toward the interior of the scene, 4 px (one grid unit) at a time, and when that row is full it moves to a second row, half
 // a sprite lower or higher (the zone's `grow`). A Clawd keeps its zone's px, so a crowd never changes size. Plain loops on
 // small lists: no allocation of note.
+//
+// The name tags count too: a spot where the Clawd's tag would touch the tag of one placed before it, or a station label, is
+// passed over when another spot of the scan is free of that and meets the third-uncovered rule. (A tag is measured by the
+// widest it can be: Office.qml caps a lead's tag at its sprite plus 6 px and a subagent's at 44 px; the chip alone is 14.)
 const VISIBLE_SHARE = 1 / 3; // of a Clawd's box that must stay uncovered
 const SCAN_STEP = 4; // px: one grid unit
 const MAX_ROWS = 8; // extra rows tried before the least covered spot is taken
@@ -59,9 +70,36 @@ function uncoveredArea(box, above) {
   return area;
 }
 
+// The widest a figure's tag can be, by what Office.qml caps it at and by the length of its label.
+function tagWidth(f, px, chipOnly) {
+  if (f.kind === 'sub' && chipOnly) return TAG_CHIP_ONLY;
+  const cap = f.kind === 'lead' ? Math.min(98, SPRITE_WIDTH * px + 6) : TAG_SUB_MAX;
+  return Math.min(cap, Math.ceil(TAG_TEXT_X + CHAR_WIDTH * String(f.label).length + TAG_PAD_RIGHT));
+}
+
+// The rectangle a tag takes under a sprite whose box starts at (left, top), `gap` px larger on every side.
+function tagRect(left, top, px, width, gap) {
+  const w = SPRITE_WIDTH * px;
+  const x0 = left + Math.round((w - width) / 2);
+  const y0 = top + SPRITE_HEIGHT * px + TAG_GAP;
+  return { x0: x0 - gap, y0: y0 - gap, x1: x0 + width + gap, y1: y0 + TAG_HEIGHT + gap };
+}
+
+// The rectangles of a style's station labels (a label's width is estimated, 5.6 px a character of an 11 px label: tst_layout.qml measures the real ones).
+function labelRects(style) {
+  const out = [];
+  for (let i = 0; i < style.labels.length; i++) {
+    const l = style.labels[i];
+    out.push({ x0: l.x, y0: l.y, x1: l.x + Math.ceil(l.text.length * 5.6), y1: l.y + 13 });
+  }
+  return out;
+}
+
 // Where the Clawd with its place at `slot` (a left edge already inside the scene) and `top` goes, given the click boxes in
 // `above` (each one sprite plus TAG_STRIP). A third of this Clawd's sprite and a third of its own click box must stay free.
-function findSpot(slot, top, px, maxLeft, above, style, grow) {
+// `tags` are the tags placed before (2 px larger each way) and `labels` the station labels; a spot that also keeps this Clawd's
+// tag (`tagW` wide) clear of both is taken first, and the first spot that only meets the area rule when there is none.
+function findSpot(slot, top, px, maxLeft, above, tags, labels, tagW, style, grow) {
   const w = SPRITE_WIDTH * px;
   const h = SPRITE_HEIGHT * px;
   const need = w * h * VISIBLE_SHARE; // of the sprite
@@ -72,6 +110,7 @@ function findSpot(slot, top, px, maxLeft, above, style, grow) {
   for (let i = 0; i < above.length; i++) taken[above[i].x0 + ',' + above[i].y0] = true;
 
   let best = null; // the least covered free spot, if nothing reaches `need`
+  let fits = null; // the first spot that reaches `need` but whose tag touches another tag or a label
   for (let r = 0; r <= MAX_ROWS; r++) {
     const y = top + r * rowShift;
     if (y < 0 || y + h > style.height) break;
@@ -85,11 +124,20 @@ function findSpot(slot, top, px, maxLeft, above, style, grow) {
       if (taken[lefts[i] + ',' + y]) continue;
       const sprite = uncoveredArea({ x0: lefts[i], y0: y, x1: lefts[i] + w, y1: y + h }, above);
       const box = uncoveredArea({ x0: lefts[i], y0: y, x1: lefts[i] + w, y1: y + h + TAG_STRIP }, above);
-      if (sprite >= need && box >= needBox) return { left: lefts[i], top: y };
+      if (sprite >= need && box >= needBox) {
+        const mine = tagRect(lefts[i], y, px, tagW, 0);
+        let clear = true;
+        for (let k = 0; k < tags.length && clear; k++) clear = !overlaps(mine, tags[k]);
+        for (let k = 0; k < labels.length && clear; k++) clear = !overlaps(mine, labels[k]);
+        if (clear) return { left: lefts[i], top: y };
+        if (fits === null) fits = { left: lefts[i], top: y };
+        continue;
+      }
       const score = Math.min(sprite / need, box / needBox); // 1 or more means both shares are met
       if (best === null || score > best.area) best = { left: lefts[i], top: y, area: score };
     }
   }
+  if (fits !== null) return fits;
   if (best !== null) return { left: best.left, top: best.top };
   return { left: slot, top: top }; // a scene too small for even one row: nothing better exists
 }
@@ -129,6 +177,8 @@ export function place(figures, style, options) {
 
   const used = {}; // station + kind -> how many figures already stand in that zone
   const above = []; // click boxes of the entries placed so far
+  const tags = []; // their tags, 2 px larger each way
+  const labels = labelRects(st);
   const out = [];
   for (let i = 0; i < drawn.length; i++) {
     const f = drawn[i];
@@ -140,7 +190,9 @@ export function place(figures, style, options) {
     const w = SPRITE_WIDTH * slot.px;
     const maxLeft = Math.max(0, st.width - w);
     const left0 = Math.max(0, Math.min(slot.cx - w / 2, maxLeft));
-    const spot = findSpot(left0, slot.feet - FEET_ROW * slot.px, slot.px, maxLeft, above, st, z.grow);
+    const tagW = tagWidth(f, slot.px, chipOnly);
+    const spot = findSpot(left0, slot.feet - FEET_ROW * slot.px, slot.px, maxLeft, above, tags, labels, tagW, st, z.grow);
+    tags.push(tagRect(spot.left, spot.top, slot.px, tagW, 2));
     // The click box, not just the sprite: the name tag strip below it takes clicks too.
     above.push({ x0: spot.left, y0: spot.top, x1: spot.left + w, y1: spot.top + SPRITE_HEIGHT * slot.px + TAG_STRIP });
     out.push({

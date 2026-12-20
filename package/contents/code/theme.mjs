@@ -93,7 +93,7 @@ export const accents = ['#ff6fb1', '#4de3a8', '#b48cff', '#c8ef4a', '#35d0e0', '
 export const office = {
   crowdThreshold: 14,   // above this many figures in the scene a subagent's tag is its chip alone (the name is in its tooltip)
   walkMs: 1400,         // a Clawd's walk from one place to another
-  leaveMs: 1500,        // how long a finished subagent is given to reach the door before it is taken out of the scene
+  leaveMs: 1700,        // how long a finished subagent is given to reach the door (walkMs and a little more) before it is taken out of the scene
   agentLines: 8,        // how many agent lines an opened session row shows before it says "and N more"
   agentLine: 22,        // the height of one agent line
 };

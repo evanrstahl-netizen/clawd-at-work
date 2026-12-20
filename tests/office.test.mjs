@@ -103,9 +103,17 @@ function slotLeft(station, kind, k, style = classic) {
   return s.cx - 12 * s.px;
 }
 
-test('the error station is front row too: second lead steps -100, top stays 316', () => {
+test('the error station is front row too; a second lead would step -100 but its tag would cover the Coffee label, so it takes the nearest spot that does not', () => {
   const out = leadsOf([sess('a', 'p', 'error'), sess('b', 'p', 'error')]);
-  assert.deepEqual(out.map((o) => [o.left, o.top, o.px]), [[616, 316, 4], [516, 316, 4]]);
+  assert.deepEqual([out[0].left, out[0].top, out[0].px], [616, 316, 4]);
+  assert.equal(out[1].px, 4);
+  assert.notDeepEqual([out[1].left, out[1].top], [516, 316]);
+  checkCrowd(out, classic, 'two errors');
+  // at (516, 316) the tag's box (y 382 to 396) would cover the label 'Coffee · finished' (x 516, y 384): no spot of the second row's scan does
+  const tag = (o) => ({ x0: o.left, x1: o.left + 96, y0: o.top + 64 + 2, y1: o.top + 64 + 16 });
+  const label = classic.labels.find((l) => l.text === 'Coffee · finished');
+  const t = tag(out[1]);
+  assert.ok(!(t.x0 < label.x + 95 && t.x1 > label.x && t.y0 < label.y + 13 && t.y1 > label.y), 'the second error lead\'s tag covers the Coffee label');
 });
 
 test('the second lead past an edge is still clamped to the scene: web stops at 748, waiting at 0', () => {

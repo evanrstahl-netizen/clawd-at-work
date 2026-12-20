@@ -9,6 +9,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import "../code/format.mjs" as Format
+import "../code/figures.mjs" as Figures
 import "../code/theme.mjs" as Theme
 
 Item {
@@ -199,6 +200,7 @@ Item {
         }
 
         Office {
+            id: officeScene
             objectName: "office"
             Layout.preferredWidth: Theme.sizes.scene
             Layout.preferredHeight: 400
@@ -238,6 +240,9 @@ Item {
                 historyNow: popup.backend ? popup.backend.historyNow : 0
                 historyFailed: popup.backend ? popup.backend.historyFailed : false
                 historyOn: popup.backend ? !popup.backend.historyOff : false
+                letter: Figures.chipOf({ session_id: sessionRow.sid }, officeScene.book).letter
+                accent: Figures.chipOf({ session_id: sessionRow.sid }, officeScene.book).accent
+                agents: officeScene.agentLists[sessionRow.sid] || []
                 onToggled: popup.select(sessionRow.sid)
                 onGoClicked: popup.backend.go(sessionRow.sid)
                 onCodeClicked: popup.backend.openInCode(sessionRow.cwd)

@@ -85,6 +85,34 @@ Item {
         session("d3", "wwwwwwwwwwww", "working", "think"), session("d4", "mmmmmmmmmmmm", "working", "think"),
         session("d5", "documentation-done", "done", "done"), session("d6", "documentation-done-2", "done", "done"),
     ]
+    // agents: a list of [activity, { type, detail, waiting }]; each becomes {id, type, activity, detail, waiting, since}
+    function withAgents(s, list) {
+        s.agents = list.map(function (a, i) {
+            return Object.assign({ id: s.session_id + "-" + (i + 1), type: "general", activity: a[0], detail: a[0] === "brief" ? "" : a[0] + " detail " + (i + 1),
+                                   waiting: false, since: 1000 + i }, a[1] || {});
+        });
+        s.subagents = s.agents.length;
+        return s;
+    }
+
+    // the screenshots' normal scene: 4 sessions and 9 subagents (docs-site thinks while its subagents read and run tests,
+    // api-server is briefing three, blog waits at the door while one subagent asks, sketchbook writes with a subagent on the web)
+    readonly property var agentScene: [
+        withAgents(session("n1", "docs-site", "working", "think", { activity: "think" }), [["read", { type: "explore", detail: "Read · README.md" }], ["read", { type: "explore" }], ["bash"]]),
+        withAgents(session("n2", "api-server", "working", "meeting", { account: { label: "Work", color: "#5aa9e6" } }), [["brief"], ["brief"], ["brief"]]),
+        withAgents(session("n3", "blog", "waiting", "waiting"), [["write"], ["bash", { waiting: true, detail: "Wants to run Bash: npm publish" }]]),
+        withAgents(session("n4", "sketchbook", "working", "write", { activity: "write", account: { label: "Work", color: "#5aa9e6" } }), [["web", { type: "review" }]]),
+    ]
+    // the screenshots' stress scene: 6 sessions, 24 subagents
+    readonly property var stressScene: [
+        withAgents(session("m1", "docs-site", "working", "think"), [["read"], ["read"], ["bash"], ["bash"], ["write"]]),
+        withAgents(session("m2", "api-server", "working", "meeting", { account: { label: "Work", color: "#5aa9e6" } }), [["brief"], ["brief"], ["brief"], ["brief"]]),
+        withAgents(session("m3", "blog", "waiting", "waiting"), [["write"], ["write"], ["read"], ["bash", { waiting: true }]]),
+        withAgents(session("m4", "sketchbook", "working", "write", { account: { label: "Work", color: "#5aa9e6" } }), [["web"], ["web"], ["write"], ["read"]]),
+        withAgents(session("m5", "sandbox", "working", "bash", { account: { label: "Work", color: "#5aa9e6" } }), [["bash"], ["bash"], ["bash"], ["think"]]),
+        withAgents(session("m6", "my-project", "working", "web"), [["web"], ["read"], ["think"]]),
+    ]
+
     // every state at once, as the header's summary can get at its longest
     readonly property var worstSummary: [
         session("e1", "p1", "waiting", "waiting"), session("e2", "p2", "waiting", "waiting"), session("e3", "p3", "error", "error"),
@@ -122,6 +150,8 @@ Item {
         }
 
         function init() {
+            popup.popupOpen = false;
+            fake.quiet = false;
             fake.entries = {};
             fake.awayText = "";
             fake.historyOff = false;
@@ -259,6 +289,57 @@ Item {
         function test_tags_in_the_stations_scene() { check_tags(root.stationsScene, "", "stations"); }
         function test_tags_in_the_popup_scene_with_a_selected_clawd() { check_tags(root.popupScene, "c1", "popup"); }
         function test_tags_of_neighbours_at_one_station() { check_tags(root.pairsScene, "", "pairs"); }
+        function test_tags_in_the_normal_scene_with_subagents() { check_tags(root.agentScene, "n1", "normal"); }
+        function test_tags_in_the_stress_scene_with_subagents() { check_tags(root.stressScene, "", "stress"); }
+
+        // A tag is [chip][text]: the chip inside the tag's left edge, the text right of it, and nothing wider than its Clawd leaves room for.
+        function test_a_tag_is_a_chip_and_a_text_inside_its_clawd_s_room() {
+            show(root.agentScene);
+            const clawds = named("clawd");
+            compare(clawds.length, 13);
+            for (let i = 0; i < clawds.length; i++) {
+                const c = clawds[i];
+                const tag = collect(c, function (it) { return it.objectName === "clawdTag"; })[0];
+                const chip = collect(c, function (it) { return it.objectName === "clawdChip"; })[0];
+                const text = collect(c, function (it) { return it.objectName === "tagText"; })[0];
+                verify(chip.x >= 0 && chip.x + chip.width <= tag.width, "chip of " + c.key);
+                verify(text.x >= chip.x + chip.width, "the text of " + c.key + " starts at " + text.x + ", the chip ends at " + (chip.x + chip.width));
+                verify(text.x + text.width <= tag.width, "the text of " + c.key + " leaves its tag");
+                verify(!text.truncated || c.shortName.length > 7, "text of " + c.key + " is cut: " + c.shortName);
+                verify(tag.width <= (c.kind === "lead" ? Math.min(98, c.spriteW + 6) : 44), "tag of " + c.key + " is " + tag.width + " wide");
+                compare(tag.x, Math.round((c.spriteW - tag.width) / 2), "tag of " + c.key + " is centred under its Clawd");
+                // the chip says the session's letter, on the session's accent
+                compare(collect(chip, function (it) { return it.objectName === "clawdChipText"; })[0].text, c.letter);
+                compare(String(chip.color), String(c.accent));
+                compare(chip.width, chip.height);
+            }
+            // a lead and its subagents share a chip: docs-site is A, api-server B, blog C, sketchbook D
+            const letters = {};
+            for (let i = 0; i < clawds.length; i++) letters[clawds[i].sid] = (letters[clawds[i].sid] || "") + clawds[i].letter;
+            compare(letters["n1"], "AAAA");
+            compare(letters["n2"], "BBBB");
+            compare(letters["n3"], "CCC");
+            compare(letters["n4"], "DD");
+        }
+
+        // In a crowded scene (more than the theme's threshold of Clawds) a subagent's tag is its chip alone, a lead's is not.
+        function test_a_crowded_scene_shows_chips_alone_on_subagents() {
+            show(root.stressScene);
+            const clawds = named("clawd");
+            compare(clawds.length, 30);
+            for (let i = 0; i < clawds.length; i++) {
+                const c = clawds[i];
+                const text = collect(c, function (it) { return it.objectName === "tagText"; })[0];
+                compare(text.visible, c.kind === "lead", c.key);
+                const tag = collect(c, function (it) { return it.objectName === "clawdTag"; })[0];
+                if (c.kind === "sub") compare(tag.width, 14, c.key);
+            }
+            show(root.agentScene);
+            const calm = named("clawd");
+            for (let i = 0; i < calm.length; i++) {
+                compare(collect(calm[i], function (it) { return it.objectName === "tagText"; })[0].visible, true, calm[i].key);
+            }
+        }
 
         // ---- the header ----
 
@@ -518,6 +599,277 @@ Item {
             fake.awayText = "";
             wait(30);
             compare(popup.implicitHeight, before);
+        }
+
+        // ---- the agents in the session list ----
+
+        function agentLines(row) {
+            return collect(row, function (it) { return it.objectName === "rowAgent"; });
+        }
+
+        function rowOf(sid) {
+            const rows = collect(popup, function (it) { return it.objectName === "rowHeader"; });
+            for (let i = 0; i < rows.length; i++) {
+                if (rows[i].parent && rows[i].parent.sid === sid) return rows[i].parent;
+            }
+            return null;
+        }
+
+        function test_an_opened_row_lists_its_agents_under_the_timeline_and_above_the_buttons() {
+            fake.entries = { n1: tc.entryWith([{ state: "working", from: fake.historyNow - 600, to: null, detail: "Thinking" }], { working: 600 }) };
+            show(root.agentScene, "n1");
+            wait(50);
+            const row = rowOf("n1");
+            verify(row !== null, "the row of n1");
+            const lines = agentLines(row);
+            compare(lines.length, 3);
+            const timeline = collect(row, function (it) { return it.objectName === "rowTimeline" && it.visible; })[0];
+            const block = collect(row, function (it) { return it.objectName === "rowAgents"; })[0];
+            const actions = collect(row, function (it) { return it.objectName === "rowActions"; })[0];
+            verify(block.visible);
+            verify(block.y >= timeline.y + timeline.height, "the lines start at " + block.y + ", the timeline ends at " + (timeline.y + timeline.height));
+            compare(actions.y - (block.y + lines.length * Theme.office.agentLine), Theme.gaps.medium);
+            // indented under the project name, one line each, in the order the agents started
+            compare(block.mapToItem(popup, 0, 0).x, named("rowProject")[0].mapToItem(popup, 0, 0).x);
+            const tags = collect(row, function (it) { return it.objectName === "agentTag"; });
+            compare(tags.map(function (x) { return x.text; }).join(","), "a1,a2,a3");
+            for (let i = 0; i < lines.length; i++) {
+                compare(lines[i].height, Theme.office.agentLine);
+                compare(String(tags[i].color), String(row.accent), "the tag is in the session's accent");
+            }
+            const types = collect(row, function (it) { return it.objectName === "agentType"; });
+            compare(types[0].text, "explore");
+            const details = collect(row, function (it) { return it.objectName === "agentDetail"; });
+            compare(details[0].text, "Read · README.md");
+            verify(!tags[0].truncated && !types[0].truncated && !details[0].truncated);
+            // no `needs you` on a row whose agents all work
+            compare(collect(row, function (it) { return it.objectName === "agentWaiting" && it.visible; }).length, 0);
+            compare(row.height, Theme.sizes.row + Theme.gaps.small + timeline.height + Theme.gaps.medium + block.height + Theme.gaps.medium
+                    + actions.height + Theme.gaps.medium);
+        }
+
+        function test_the_agent_lines_say_needs_you_for_an_agent_that_asks() {
+            show(root.agentScene, "n3");
+            wait(50);
+            const row = rowOf("n3");
+            const waiting = collect(row, function (it) { return it.objectName === "agentWaiting" && it.visible; });
+            compare(waiting.length, 1);
+            compare(waiting[0].text, "needs you");
+            compare(String(waiting[0].color), String(Theme.colors.waiting));
+            // it is the second line (a2)
+            compare(waiting[0].parent.parent.children.indexOf(waiting[0].parent) >= 0, true);
+            compare(collect(row, function (it) { return it.objectName === "agentTag"; })[1].text, "a2");
+        }
+
+        function test_a_row_with_agents_is_taller_by_its_lines_and_a_row_without_is_as_before() {
+            show(root.agentScene, "n4");   // one agent
+            wait(50);
+            const withOne = rowOf("n4").height;
+            show(root.agentScene, "n1");   // three agents
+            wait(50);
+            const withThree = rowOf("n1").height;
+            compare(withThree - withOne, 2 * Theme.office.agentLine, "two more lines");
+            show([session("p1", "plain", "working", "think")], "p1");
+            wait(50);
+            const none = rowOf("p1").height;
+            compare(withOne - none, Theme.office.agentLine + Theme.gaps.medium, "one line and its gap");
+            compare(agentLines(rowOf("p1")).length, 0);
+            verify(!collect(rowOf("p1"), function (it) { return it.objectName === "rowAgents"; })[0].visible);
+        }
+
+        function test_collapsed_rows_keep_their_height_whatever_their_agents_do() {
+            show(root.agentScene);
+            const heights = named("rowHeader").map(function (h) { return h.parent.height; });
+            for (let i = 0; i < heights.length; i++) compare(heights[i], Theme.sizes.row);
+            const before = popup.implicitHeight;
+            const servicesY = one("services").mapToItem(popup, 0, 0).y;
+            const grown = root.agentScene.map(function (s) { return Object.assign({}, s); });
+            grown[0] = withAgents(Object.assign({}, grown[0]), [["read"], ["read"], ["bash"], ["bash"], ["write"], ["web"]]);
+            show(grown);
+            compare(popup.implicitHeight, before, "the popup does not move while no row is open");
+            compare(one("services").mapToItem(popup, 0, 0).y, servicesY, "the Services section does not move");
+        }
+
+        function test_the_header_counts_the_agents_and_the_chip_is_the_one_of_the_office() {
+            show(root.agentScene);
+            const counts = named("rowAgentCount").filter(function (c) { return c.visible; });
+            compare(counts.map(function (c) { return c.text; }).join(","), "3 agents,3 agents,2 agents,1 agent");
+            const chips = named("rowChip");
+            compare(chips.length, 4);
+            const clawds = named("clawd").filter(function (c) { return c.kind === "lead"; });
+            for (let i = 0; i < chips.length; i++) {
+                const letter = collect(chips[i], function (it) { return it.text !== undefined; })[0].text;
+                const lead = clawds.filter(function (c) { return c.letter === letter; });
+                compare(lead.length, 1, "one lead has the letter " + letter);
+                compare(String(chips[i].color), String(lead[0].accent));
+            }
+            // the project column keeps its x with the chip beside the name
+            compare(named("rowProject")[0].mapToItem(popup, 0, 0).x, named("rowDot")[0].mapToItem(popup, 0, 0).x + Theme.sizes.dot + Theme.gaps.large);
+        }
+
+        function test_more_agents_than_the_list_shows_end_in_and_n_more() {
+            const s = withAgents(session("q1", "busy", "working", "think"), Array.from({ length: 11 }, function () { return ["read"]; }));
+            show([s], "q1");
+            wait(50);
+            const row = rowOf("q1");
+            compare(agentLines(row).length, Theme.office.agentLines);
+            const more = collect(row, function (it) { return it.objectName === "rowAgentsMore" && it.visible; });
+            compare(more.length, 1);
+            compare(more[0].text, "and 3 more");
+            compare(collect(row, function (it) { return it.objectName === "rowAgents"; })[0].height, (Theme.office.agentLines + 1) * Theme.office.agentLine);
+        }
+
+        // ---- text from a hook payload is drawn as it is ----
+
+        function test_strings_of_an_agent_are_plain_text_everywhere() {
+            const hostile = "<b>bold</b> <img src='x'> &amp; <a href=\"http://example.com\">link</a>";
+            const s = withAgents(session("h1", "<i>proj</i>", "working", "think"), [["read", { type: "<u>explore</u>", detail: hostile }]]);
+            show([s], "h1");
+            wait(50);
+            const row = rowOf("h1");
+            for (const name of ["agentTag", "agentType", "agentDetail", "agentWaiting", "rowAgentsMore"]) {
+                const all = collect(row, function (it) { return it.objectName === name; });
+                for (let i = 0; i < all.length; i++) compare(all[i].textFormat, Text.PlainText, name);
+            }
+            compare(collect(row, function (it) { return it.objectName === "agentDetail"; })[0].text, hostile);
+            // in the office: the tags, the chip, the tip and the badge
+            for (const name of ["tagText", "clawdChipText", "clawdTipText", "overflowText"]) {
+                const all = named(name);
+                for (let i = 0; i < all.length; i++) compare(all[i].textFormat, Text.PlainText, name);
+            }
+            const sub = named("clawd").filter(function (c) { return c.kind === "sub"; })[0];
+            compare(sub.tipText, "<i>proj</i> · a1 · <u>explore</u> — " + hostile);
+            for (const l of named("stationLabel")) compare(l.textFormat, Text.PlainText);
+        }
+
+        // ---- the tooltip, the click, the cap ----
+
+        function test_a_subagent_s_tooltip_says_whose_it_is_which_and_what_it_does() {
+            show(root.agentScene);
+            const subs = named("clawd").filter(function (c) { return c.kind === "sub"; });
+            const tips = subs.map(function (c) { return c.sid + ":" + c.tipText; });
+            verify(tips.indexOf("n1:docs-site · a1 · explore — Read · README.md") >= 0, JSON.stringify(tips));
+            verify(tips.indexOf("n1:docs-site · a2 · explore — read detail 2") >= 0);
+            verify(tips.indexOf("n2:api-server · a1 · general") >= 0, "a briefed agent has no detail: " + JSON.stringify(tips));
+            verify(tips.indexOf("n3:blog · a2 · general — Wants to run Bash: npm publish") >= 0);
+            // a lead's tip is what it does, as before
+            const lead = named("clawd").filter(function (c) { return c.sid === "n1" && c.kind === "lead"; })[0];
+            compare(lead.tipText, "Detail of docs-site");
+        }
+
+        function test_clicking_a_subagent_goes_to_its_session_and_opens_its_row() {
+            show(root.agentScene);
+            popup.selectedId = "";
+            const sub = named("clawd").filter(function (c) { return c.sid === "n4" && c.kind === "sub"; })[0];
+            const hit = collect(sub, function (it) { return it.objectName === "clawdHit"; })[0];
+            mouseClick(hit, hit.width / 2, hit.height / 2);
+            compare(popup.selectedId, "n4");
+            // the highlight is the session's: its lead's tag and its subagent's
+            const tags = named("clawd").filter(function (c) { return c.sid === "n4"; }).map(function (c) {
+                return String(collect(c, function (it) { return it.objectName === "clawdTag"; })[0].color);
+            });
+            compare(tags.join(), [String(Theme.colors.tagSelected), String(Theme.colors.tagSelected)].join());
+        }
+
+        function test_more_figures_than_the_style_holds_show_a_plus_n_badge_and_the_list_still_has_every_session() {
+            const list = [];
+            for (let i = 0; i < 4; i++) list.push(withAgents(session("o" + i, "proj-" + i, "working", ["think", "read", "write", "bash"][i]), Array.from({ length: 12 }, function (_, k) { return [["read", "write", "bash", "web"][k % 4]]; })));
+            show(list);
+            compare(named("clawd").length, 40);
+            const badge = one("overflowBadge");
+            verify(badge.visible);
+            compare(one("overflowText").text, "+" + (4 + 48 - 40));
+            compare(named("rowHeader").length, 4, "the list has every session");
+            verify(badge.x + badge.width <= one("office").width && badge.y + badge.height <= one("office").height);
+            show(root.agentScene);
+            compare(one("overflowBadge").visible, false);
+        }
+
+        // ---- the walk out, and nothing moving while closed ----
+
+        function timersRunning(item, out) {
+            out = out || [];
+            const all = item.data;
+            for (let i = 0; i < all.length; i++) {
+                const it = all[i];
+                if (it.interval !== undefined && it.repeat !== undefined && it.running === true) out.push(it);
+                if (it.data !== undefined) timersRunning(it, out);
+            }
+            return out;
+        }
+
+        function test_nothing_ticks_in_the_office_while_the_popup_is_closed_or_quiet() {
+            show(root.stressScene);
+            compare(popup.popupOpen, false);
+            const office = one("office");
+            compare(timersRunning(office).length, 0, "timers running in the office while closed");
+            popup.popupOpen = true;
+            wait(50);
+            verify(timersRunning(office).length > 0, "open: the sky and the Clawds' animation tick");
+            fake.quiet = true;
+            wait(50);
+            // quiet: no Clawd animates (the minute-long sky timer is the only one left, and it is not an animation)
+            const left = timersRunning(office).filter(function (tm) { return tm.interval < 60000; });
+            compare(left.length, 0, "animation timers in quiet mode: " + left.length);
+            fake.quiet = false;
+            popup.popupOpen = false;
+            wait(50);
+            compare(timersRunning(office).length, 0);
+        }
+
+        function test_a_finished_subagent_walks_to_the_door_and_leaves_and_at_once_when_closed() {
+            const two = [withAgents(session("w1", "walker", "working", "read", { activity: "read" }), [["read"], ["bash"]])];
+            const one_ = [withAgents(session("w1", "walker", "working", "read", { activity: "read" }), [["read"]])];
+            // closed: gone at once
+            show(two);
+            compare(named("clawd").length, 3);
+            show(one_);
+            compare(named("clawd").length, 2);
+            // open: it walks to the door, then goes
+            popup.popupOpen = true;
+            show(two);
+            compare(named("clawd").length, 3);
+            const door = one("office").style.door;
+            show(one_);
+            wait(50);
+            const all = named("clawd");
+            compare(all.length, 3, "the finished subagent is still on its way");
+            const leaving = all.filter(function (c) { return c.leaving; });
+            compare(leaving.length, 1);
+            compare(leaving[0].kind, "sub");
+            compare(leaving[0].pose, "done");
+            wait(Theme.office.walkMs + 100);
+            compare(leaving[0].x, door.cx - 12 * leaving[0].spx);
+            compare(leaving[0].y, door.feet - 15 * leaving[0].spx);
+            verify(!collect(leaving[0], function (it) { return it.objectName === "clawdTag"; })[0].visible, "no tag on the way out");
+            tryVerify(function () { return named("clawd").length === 2; }, 3000);
+            // closing the popup on the way out takes it out at once; and a session that ends takes all its Clawds at once
+            show(two);
+            show(one_);
+            compare(named("clawd").length, 3);
+            popup.popupOpen = false;
+            compare(named("clawd").length, 2);
+            popup.popupOpen = true;
+            show(two);
+            show([]);
+            compare(named("clawd").length, 0);
+            popup.popupOpen = false;
+        }
+
+        // the minute-long sky timer, the agents of a lead that is not in the list, and a session with an `agents` key that is empty
+        function test_a_session_with_no_agents_or_an_empty_list_has_only_its_lead() {
+            const s = session("e1", "empty", "working", "think");
+            s.agents = [];
+            s.subagents = 0;
+            show([s]);
+            compare(named("clawd").length, 1);
+            // the older script: a bare count, the subagents are at the meeting table
+            const old = session("e2", "older", "working", "meeting", { subagents: 2 });
+            show([old]);
+            const figs = named("clawd");
+            compare(figs.length, 3);
+            compare(figs.filter(function (c) { return c.kind === "sub"; }).map(function (c) { return c.shortName; }).join(), "a1,a2");
+            compare(named("rowAgentCount").filter(function (c) { return c.visible; })[0].text, "2 agents");
         }
 
         // ---- pixel art stays on whole pixels ----

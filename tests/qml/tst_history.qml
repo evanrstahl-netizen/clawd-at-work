@@ -622,7 +622,7 @@ Item {
             compare(child("recentAccount").mapToItem(popup, 0, 0).x, child("rowAccount").mapToItem(popup, 0, 0).x);
             // one set of widths, the theme's
             compare(child("recentProject").width, Theme.sizes.colProject);
-            compare(child("rowProject").width, Theme.sizes.colProject);
+            compare(child("rowProject").parent.width, Theme.sizes.colProject);     // the column: the name and the session's chip
             compare(child("recentAccount").width, Theme.sizes.colAccount);
             compare(child("rowAccount").width, Theme.sizes.colAccount);
             compare(child("recentTotal").width, Theme.sizes.colTotal);

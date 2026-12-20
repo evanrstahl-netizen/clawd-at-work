@@ -2,7 +2,7 @@
 // control sizes), so one change reaches every file, and the contrast of text against what it is drawn on.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { colors, fonts, radii, sizes, gaps, delays } from '../package/contents/code/theme.mjs';
+import { colors, fonts, radii, sizes, gaps, delays, accents, office } from '../package/contents/code/theme.mjs';
 import { stateColor } from '../package/contents/code/format.mjs';
 import { serviceRows } from '../package/contents/code/services.mjs';
 
@@ -109,4 +109,54 @@ test('the tooltip delays are in the theme, the one on the strip quicker than the
   assert.equal(delays.tooltip, 400);
   assert.ok(delays.segment > 0 && delays.segment < delays.tooltip);
   for (const v of Object.values(delays)) assert.ok(Number.isInteger(v));
+});
+
+// ---- the session accents and the office's numbers ----
+
+// How different two colours look: the distance in CIE Lab (ΔE 76; 2 is barely visible, 20 and more is plainly another colour)
+function lab(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => lin(v / 255));
+  const x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+  const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+  const f = (v) => (v > 0.008856 ? Math.cbrt(v) : 7.787 * v + 16 / 116);
+  return [116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))];
+}
+function distance(a, b) {
+  const [p, q] = [lab(a), lab(b)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+test('the six session accents: six-digit hex, apart from each other, readable as a chip and as text on the popup\'s dark grounds', () => {
+  assert.equal(accents.length, 6);
+  for (const a of accents) assert.match(a, /^#[0-9a-fA-F]{6}$/, a);
+  assert.equal(new Set(accents.map((a) => a.toLowerCase())).size, 6);
+  for (let i = 0; i < accents.length; i++) {
+    for (let j = i + 1; j < accents.length; j++) assert.ok(distance(accents[i], accents[j]) >= 40, `${accents[i]} and ${accents[j]} look alike (${distance(accents[i], accents[j]).toFixed(0)})`);
+  }
+  for (const a of accents) {
+    // the letter on the chip is the tag's dark colour
+    assert.ok(contrast(colors.tag, a) >= 7, `the letter on ${a}: ${contrast(colors.tag, a).toFixed(2)}`);
+    // the chip stands out from the tag it sits in, the floor ring from the office's dark, the agent's tag from the open row
+    assert.ok(contrast(a, colors.tag) >= 4.5, `${a} on the tag: ${contrast(a, colors.tag).toFixed(2)}`);
+    assert.ok(contrast(a, colors.scene) >= 4.5, `${a} on the scene: ${contrast(a, colors.scene).toFixed(2)}`);
+    assert.ok(contrast(a, colors.rowSelected) >= 4.5, `${a} on the open row: ${contrast(a, colors.rowSelected).toFixed(2)}`);
+    assert.ok(contrast(a, colors.tagSelected) >= 2, `${a} on the selected tag: ${contrast(a, colors.tagSelected).toFixed(2)}`);
+  }
+});
+
+test('the accents stay clear of the scarf colours (gold and blue), Clawd\'s orange and the state colours', () => {
+  const apart = ['#ffe08a', '#5aa9e6', colors.clawd, colors.waiting, colors.error, colors.working, colors.done];
+  for (const a of accents) {
+    for (const other of apart) assert.ok(distance(a, other) >= 20, `${a} is too near ${other} (${distance(a, other).toFixed(0)})`);
+  }
+});
+
+test('the office numbers: a crowd threshold, a walk, the time to leave, the agent lines of an opened row', () => {
+  assert.ok(Number.isInteger(office.crowdThreshold) && office.crowdThreshold >= 12 && office.crowdThreshold <= 16);
+  assert.ok(office.walkMs > 0 && office.leaveMs > office.walkMs && office.leaveMs <= office.walkMs + 1000);
+  assert.ok(Number.isInteger(office.agentLines) && office.agentLines >= 6 && office.agentLines <= 10);
+  assert.ok(Number.isInteger(office.agentLine) && office.agentLine >= 18 && office.agentLine < sizes.control);
 });
