@@ -84,14 +84,16 @@ def session(sid, project, account, state, detail, age, activity="none", subagent
     }
 
 
-def document(sessions, quiet=False):
-    """The line `clawd-status sessions` prints: sessions most urgent first, longest in their state first."""
+def document(sessions, quiet=False, usage=False):
+    """The line `clawd-status sessions` prints: sessions most urgent first, longest in their state first. `usage` is whether the pictures
+    show tokens and context (only usage.png does): the other pictures are of a popup with usage off, as they were before it existed."""
     ordered = sorted(sessions, key=lambda s: (-s["rank"], s["since"], s["session_id"]))
     urgent = ordered[0]["state"] if ordered else None
     return {
         "sessions": ordered,
         "quiet": quiet,
         "history": True,
+        "usage": usage,
         "most_urgent": urgent,
         "waiting": sum(1 for s in ordered if s["state"] == "waiting"),
     }
@@ -432,7 +434,7 @@ def scene_history(stage, qml):
 def scene_usage(stage, qml):
     """usage.png: the session list as it is, with its context meters and the tokens of each account under it, and under that the list
     again with the first row opened (its timeline, and the line that splits its tokens)."""
-    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
+    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS, usage=True), ensure_ascii=False))
     stage.write_fake("services.json", json.dumps(SERVICES))
     stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
     stage.write_fake("usage.json", json.dumps(usage_document(), ensure_ascii=False))
