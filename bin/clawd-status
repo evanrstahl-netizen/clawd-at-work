@@ -238,11 +238,13 @@ running_child() {
 # approved_by_child <pid> <command as the prompt shows it> <tick> <cut>: succeeds when a direct child of <pid> that is still
 # running started at <tick> or later is a Bash tool's shell for exactly that command. Claude Code starts it as
 #   <shell> -c "<setup> && eval '<command>' < /dev/null && pwd -P >| <file>"
-# (three arguments; each ' of the command is written '"'"'). The command is what follows the first `&& eval '` (within the first
+# (exactly three arguments, the second `-c`, as captured: more or fewer is another shape and no match, which only leaves the
+# prompt shown; each ' of the command is written '"'"'). The command is what follows the first `&& eval '` (within the first
 # 4 KB: the setup is under 2) up to the LAST `' < /dev/null`, which is looked for in the last 300 characters only and has to be
 # followed by ` && pwd -P >| ` and a file name with no blank or quote in it, to the end: the command may hold a ` < /dev/null`
 # of its own, and the wrapper's is the end of the line. Then the quotes are undone and the blanks and control characters folded
-# into single spaces as the hook folds them, and the result has to be the prompt's command. <cut> is 1 when the hook cut the
+# into single spaces (what bash's [[:space:][:cntrl:]] matches here: a part of what the hook folds, so a difference only leaves the
+# texts unequal and the prompt shown), and the result has to be the prompt's command. <cut> is 1 when the hook cut the
 # prompt (a detail of 80 characters that ends in an ellipsis, which is not part of the command): then the child's command has
 # to begin with the 60 characters shown; otherwise it must be equal, and no longer than 8 KB before its blanks are folded.
 # Any doubt (a command line of another shape, an unreadable one, another name than a shell's) is no match. A command that is the
@@ -265,7 +267,7 @@ approved_by_child() {
         [[ $kid_state == [ZXx] ]] && continue
         (( kid_start >= $3 )) || continue
         mapfile -d '' -t argv < "$proc/$c/cmdline" || continue
-        (( ${#argv[@]} >= 3 )) && [[ ${argv[1]} == -c ]] || continue
+        (( ${#argv[@]} == 3 )) && [[ ${argv[1]} == -c ]] || continue   # exactly the three arguments Claude Code gives it
         script=${argv[2]}
         head=${script:0:4096}
         [[ $head == *"$anchor"* ]] || continue
@@ -321,11 +323,17 @@ remember_approval() {
     [[ ! -e $file || -f $file ]] || return 0
     printf '%s %s %s %s\n' "$2" "$3" "$now" "$4" > "$file"
 }
+# approved_dir_ok: the folder of the memories is a folder of its own. A link to another folder is not followed: nothing there is
+# read, written or deleted.
+approved_dir_ok() {
+    [[ -d $state_dir/approved && ! -L $state_dir/approved ]]
+}
 # held_approval <sid> <since> <command>: succeeds, and sets held_first, while the memory of that prompt is at most <hold> seconds old
 held_first=
 held_approval() {
     local f_since f_first f_seen f_command file=$state_dir/approved/$1
     held_first=
+    approved_dir_ok || return 1
     [[ -f $file && ! -L $file ]] || return 1             # a pipe there must not hold the poll up, a link is not followed
     read -r f_since f_first f_seen f_command < "$file" || return 1
     [[ $f_since == "$2" && $f_command == "$3" && $f_first =~ ^[0-9]{1,12}$ && $f_seen =~ ^[0-9]{1,12}$ ]] || return 1
@@ -534,7 +542,8 @@ JQ
             [[ $start == - || ${20} == "$start" ]] || stat=
         fi
         if [[ -z $stat ]]; then
-            dead+=("$dir/$name.json" "$dir/.$name.lock" "$state_dir/notified/$name" "$state_dir/approved/$name")
+            dead+=("$dir/$name.json" "$dir/.$name.lock" "$state_dir/notified/$name")
+            approved_dir_ok && dead+=("$state_dir/approved/$name")
             dead_rec[$name]=$rec dead_pid[$name]=$pid dead_start[$name]=$start
             continue
         fi
@@ -564,10 +573,12 @@ JQ
     fi
 
     # the approvals remembered for a session that is gone (its file deleted at SessionEnd, which the hook does not know of)
-    for f in "$state_dir/approved"/*; do
-        name=${f##*/}
-        [[ $name =~ $sid_re && ! -e $dir/$name.json ]] && dead+=("$f")
-    done
+    if approved_dir_ok; then
+        for f in "$state_dir/approved"/*; do
+            name=${f##*/}
+            [[ $name =~ $sid_re && ! -e $dir/$name.json ]] && dead+=("$f")
+        done
+    fi
 
     if (( ${#dead[@]} )); then
         end_histories
@@ -891,10 +902,12 @@ hist_ends_with_end() {
 
 # hist_same_dead_process <session id>: whether the session file is, still, the one of the process that was found dead (or is gone):
 # its pid and pid_start are the ones in dead_pid and dead_start (`-` for none). Read under the session's lock, where the hook, which
-# holds it while it writes the file, cannot change it.
+# holds it while it writes the file, cannot change it. A link, a pipe or a folder in the place of the file is not read (it is
+# not a session file of ours): that counts as another process, so the session gets no end and its files are left alone.
 hist_same_dead_process() {
     local f=$state_dir/sessions/$1.json content= pid= start=-
-    [[ -e $f ]] || return 0
+    [[ -e $f || -L $f ]] || return 0
+    [[ -f $f && ! -L $f ]] || return 1     # a link, a pipe or a folder is no session file of ours, and is never read or deleted
     IFS= read -r -N 65536 content < "$f"
     [[ $content =~ \"pid\":[[:space:]]*([0-9]+) ]] && pid=${BASH_REMATCH[1]}
     [[ $content =~ \"pid_start\":[[:space:]]*\"([0-9]+)\" ]] && start=${BASH_REMATCH[1]}
