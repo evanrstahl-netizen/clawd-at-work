@@ -219,9 +219,9 @@ const open = {
     write: { lead: zone(-1, row(376, 452, 4, 102, 3)), sub: zone(-1, row(470, 452, 3, 58, 5)) },
     meeting: { lead: zone(-1, row(256, 524, 4, 100, 1)), sub: zone(-1, row(84, 526, 3, 56, 3), row(36, 526, 3, 0, 1)) },
     waiting: { lead: zone(-1, row(88, 340, 4, 100, 2)), sub: zone(-1, row(176, 340, 3, 60, 3)) },
-    ready: { lead: zone(-1, row(500, 524, 4, 100, 2)) },
+    ready: { lead: zone(-1, row(520, 524, 4, -100, 2)) },
     done: { lead: zone(-1, row(760, 524, 4, 100, 2)) },
-    error: { lead: zone(-1, row(560, 530, 4, 100, 1)) },
+    error: { lead: zone(-1, row(650, 530, 4, 100, 1)) },
     idle: { lead: zone(-1, row(952, 524, 4, -100, 1)) },
   },
 };

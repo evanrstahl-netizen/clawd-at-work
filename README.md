@@ -235,10 +235,10 @@ a walk. Use the keyboard too: Tab to the button, Space to open the menu, Up and 
 
 | Style | Size | What it is |
 |---|---|---|
-| **Open plan** (the default) | 1040 x 560 | One deep room, three depth rows. The stations are zones that leads and subagents share: the whiteboard, a library corner with two bookcases and a reading rug, a row of three terminals with a pad in front of each, the window, a desk island, and at the front the door lobby, the meeting room, the coffee corner and the couch. A subagent that reads stands in the same library as its lead. Room for about 30 subagents (at work stations) without crowding. |
+| **Open plan** (the default) | 1040 x 560 | One deep room, three depth rows. The stations are zones that leads and subagents share: the whiteboard, a library corner with two bookcases and a reading rug, a row of three terminals with a pad in front of each, the window, a desk island, and at the front the door lobby, the meeting room, the coffee corner and the couch. A subagent that reads stands in the same library as its lead. Room for about 30 subagents at work stations without crowding. |
 | **Classic** | 820 x 400 | The original room, as it was before the styles. Subagents stand in the free floor between the two rows and at the meeting table. The smallest and the most crowded. |
-| **Wide** | 1280 x 400 | The original room unchanged, a pillar, and a 460 px wing with a window, a library, a bank of terminals, two benches of laptops for the writers and a floor easel for thinking. About 20 subagents before it crowds. |
-| **Two floors** | 872 x 640 | The original room on the ground floor for the leads, the meeting room and the door; a low loft above it for the subagents (a window, three bookcases, a board, a bank of terminals, four benches of laptops), and a lift tower beside them. About 30 subagents before it crowds. |
+| **Wide** | 1280 x 400 | The original room unchanged, a pillar, and a 460 px wing with a window, a library, a bank of terminals, two benches of laptops for the writers and a floor easel for thinking. Room for about 30 subagents at work stations (the wing's wall row fills first). |
+| **Two floors** | 872 x 672 | The original room on the ground floor for the leads, the meeting room and the door; a low loft above it for the subagents (a window, three bookcases, a board, a bank of terminals, four benches of laptops), and a lift tower beside them: a Clawd that changes floor goes by the lift. Room for about 45 subagents at work stations (the loft's wall row fills first). |
 
 Each picture is the office with 4 sessions and 9 subagents (the normal load), and again with 6 sessions and 24 subagents
 (the stress load, where the subagents' tags are chips alone and the rows are as full as they get):
@@ -260,18 +260,28 @@ would not fit what your screen leaves (the screen less its panels), the popup go
 1. the session list shows three rows before it scrolls (not six), and the Services section folds into one line, `Services
    2 running · 1 stopped`, that opens when you click it and folds again when the popup closes;
 2. if that is still too tall (or too wide), the office is drawn at 0.75 of its size;
-3. and at 0.5 as a last resort. The picture is scaled as a whole, nearest-neighbour, so it stays pixel art; the label text is
-   scaled with it.
+3. and at 0.5 as a last resort. The pictures are scaled as a whole, nearest-neighbour, so they stay pixel art, but the text is
+   not: the name tags (chips alone below full size), the station labels that fit (none at 0.5) and the `+N` badge are drawn at
+   their own size on top of the scaled art. The popup is never narrower than 700 px, the least that holds the header and a
+   usable detail column: a smaller office is centred on a band of that width.
 
-It also keeps room for a session row you open (the list takes what the screen has left and scrolls). Measured with four
-sessions and three services, on a 1920 x 1080 screen with a 44 px panel: Open plan 1072 x 907, Classic 852 x 747 and Wide
-1312 x 747 stay at their size and only get the short list and the folded Services line, and Two floors, the tallest room,
-goes to 0.75 (686 x 827); their natural heights are 1138, 978, 978 and 1218. On a 1366 x 768 screen every room is drawn at 0.5
-(Open plan 552 x 627, Classic 442 x 547, Wide 672 x 547, Two floors 468 x 667), and in Open plan and Two floors an opened row
-scrolls in what room is left.
+How small the office is drawn depends on the screen and the room only, never on what the popup holds: opening a row, the
+Recently finished list or the Services section does not change it (the lists scroll, and the popup keeps room for a row that is
+opened). Measured with four sessions and three services, on a 1920 x 1080 screen with a 44 px panel: Open plan 1072 x 907,
+Classic 852 x 747 and Wide 1312 x 747 stay at their size and only get the short list and the folded Services line, and Two floors,
+the tallest room, goes to 0.75 (732 x 851); their natural heights are 1138, 978, 978 and 1250. On a 1366 x 768 screen every room is
+drawn at 0.5, in a popup 732 px wide (Open plan 627 tall, Classic 547, Wide 547, Two floors 683); in Open plan and Two floors an
+opened row scrolls in the room that is left.
 
 ![The default style on a 1920 x 1080 screen: a short list and a folded Services line](docs/images/compact.png)
 ![Two floors on a 1920 x 1080 screen: the office at 0.75](docs/images/compact-floors.png)
+
+On a 1366 x 768 screen, in each style (the office at 0.5 on its band; the tags are chips alone, the station labels are left out, the
+`+N` badge and the text are at their own size):
+
+| Open plan | Classic | Wide | Two floors |
+|---|---|---|---|
+| ![Open plan at 1366 x 768](docs/images/compact-768-open.png) | ![Classic at 1366 x 768](docs/images/compact-768-classic.png) | ![Wide at 1366 x 768](docs/images/compact-768-wide.png) | ![Two floors at 1366 x 768](docs/images/compact-768-floors.png) |
 
 ### The session list and Go to session
 
@@ -598,10 +608,10 @@ open writes its file again at its next event.
 - **A prompt you dismissed with Esc stays shown** until the next event, because dismissing it fires no event and an idle
   prompt does not end a waiting state.
 - **Agent teams are not shown** in the office, only subagents. See [docs/INTERNALS.md](docs/INTERNALS.md).
-- **The office draws at most 40 Clawds** (leads first, then subagents that wait for you, then the rest) and counts the others in
-  a `+N` badge. In a crowd the Clawds stand in rows that overlap; each keeps a third of itself uncovered, no more.
-- **A Clawd in Two floors crosses the ceiling in a straight line** when it changes floor: the lift is part of the picture, the
-  Clawds do not ride it.
+- **The office draws at most 40 Clawds, and fewer in a crowd** (leads first, then subagents that wait for you, then the rest). A
+  Clawd with no spot left where a third of it stays uncovered is not drawn: the `+N more · see the list` badge counts what is
+  missing, and the session list has every session. In a crowd the Clawds that are drawn overlap, each keeping a third of itself
+  uncovered, no more. A session whose subagents were only counted by the hook (no `agent_id` in the payload) has no subagent Clawds.
 - **Compact mode was checked with screen sizes set by hand** (1920 x 1080 and 1366 x 768, each less a 44 px panel). The widget
   asks Plasma for the screen's available area (`Plasmoid.availableScreenRect`, else the screen of the popup); that was not seen
   on a real panel. See [docs/VERIFY.md](docs/VERIFY.md).

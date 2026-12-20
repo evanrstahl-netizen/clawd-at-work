@@ -368,8 +368,9 @@ export function route(style, from, to, px) {
 }
 
 // The station labels to show when the office is drawn at `zoom` (1, 0.75 or 0.5). The labels are text at their own size, laid at
-// the scaled places, so at a smaller zoom they come closer together: below 0.75 none is shown, at 0.75 a label that would touch
-// one before it (by its estimated width) is left out. At 1 they are all there. Returns [{ x, y, text }] in the style's coordinates.
+// the scaled places, so at a smaller zoom they come closer together and meet the art: below 0.75 none is shown; at 0.75 a label is
+// left out when it would touch one before it (by its estimated width), a ceiling lamp, or the bottom of the scene. At 1 they are
+// all there. Returns [{ x, y, text }] in the style's coordinates.
 export function labelsAt(style, zoom) {
   const st = typeof style === 'string' || style === undefined || style === null ? styleOf(style) : style;
   const z = Number(zoom);
@@ -382,12 +383,16 @@ export function labelsAt(style, zoom) {
     const x0 = l.x * z;
     const x1 = x0 + Math.ceil(l.text.length * LABEL_CHAR_WIDTH);
     const y0 = l.y * z;
-    let clear = true;
+    let clear = y0 + 15 <= st.height * z; // the text is 15 px tall at its own size
     for (let k = 0; k < shown.length && clear; k++) {
       const o = shown[k];
       const ox0 = o.x * z;
       const ox1 = ox0 + Math.ceil(o.text.length * LABEL_CHAR_WIDTH);
       clear = !(ox0 < x1 + 6 && ox1 + 6 > x0 && Math.abs(o.y * z - y0) < 13);
+    }
+    for (let k = 0; k < st.lamps.length && clear; k++) {
+      const lamp = st.lamps[k];
+      clear = !(lamp.x0 * z < x1 + 4 && lamp.x1 * z + 4 > x0 && lamp.y0 * z < y0 + 13 && lamp.y1 * z > y0);
     }
     if (clear) shown.push(l);
   }

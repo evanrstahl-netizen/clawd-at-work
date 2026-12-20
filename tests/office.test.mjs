@@ -482,13 +482,21 @@ test('route: every place of a subagent in Two floors is reached from every other
 
 // ---- the station labels at a smaller zoom ----
 
-test('labelsAt: all of them at full size, none below 0.75, and at 0.75 only those that do not touch one before them', () => {
+test('labelsAt: all of them at full size, none below 0.75, and at 0.75 only those that touch no label, lamp or edge', () => {
   for (const id of STYLE_ORDER) {
     const style = STYLES[id];
     assert.equal(labelsAt(style, 1).length, style.labels.length);
     assert.deepEqual(labelsAt(style, 0.5), []);
     const some = labelsAt(style, 0.75);
-    assert.ok(some.length >= 3 && some.length <= style.labels.length, `${id}: ${some.length} labels at 0.75`);
+    assert.ok(some.length >= 2 && some.length < style.labels.length, `${id}: ${some.length} labels at 0.75`);
+    // none is left that would stand on a lamp or run off the bottom of the scene
+    for (const l of some) {
+      assert.ok(l.y * 0.75 + 15 <= style.height * 0.75, `${id}: '${l.text}' runs off the bottom`);
+      for (const lamp of style.lamps) {
+        const x1 = l.x * 0.75 + Math.ceil(l.text.length * 5.6);
+        assert.ok(!(lamp.x0 * 0.75 < x1 + 4 && lamp.x1 * 0.75 + 4 > l.x * 0.75 && lamp.y0 * 0.75 < l.y * 0.75 + 13 && lamp.y1 * 0.75 > l.y * 0.75), `${id}: '${l.text}' is on a lamp`);
+      }
+    }
     for (const l of some) assert.ok(style.labels.includes(l));
     for (let i = 0; i < some.length; i++) {
       for (let j = i + 1; j < some.length; j++) {

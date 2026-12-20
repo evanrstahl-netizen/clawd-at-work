@@ -776,20 +776,16 @@ Split-pane teammates are separate Claude Code processes, so each would show as a
 What the popup's office draws is four pure modules in `package/contents/code/` and one QML file that binds them
 (`Office.qml`). Nothing here reads a file or runs a command.
 
-**The `agents` list the widget consumes.** Each session of `clawd-status sessions` may carry, besides `subagents` (the count),
-
-```json
-"agents": [ { "id": "<agent id>", "type": "<agent type or ''>", "activity": "brief|think|read|write|bash|web",
-              "detail": "<one line, at most 80 characters>", "waiting": false, "since": 1800000000 } ]
-```
-
-in the order the agents started, at most 64, and a session's `station` is `meeting` only while one of its agents has the
-activity `brief` (just started, no tool used yet). All of it is text from a hook payload and treated as such: ids are cut to
-64 characters, types to 24 and details to 80, an `activity` the widget does not know is `think`, `waiting` counts only when it
-is `true`, entries that are not objects are skipped, a repeated or empty id gets a suffix so each agent has a Clawd of its own,
-and everything is drawn as plain text (`textFormat: Text.PlainText`), never as rich text. When `agents` is absent but
-`subagents` is above 0 (an older script), that many agents are made up, all `brief`, so they sit at the meeting table, tagged
-`a1`, `a2` ... When `agents` is present, even empty, it wins over the count. (`figures.mjs`: `normalizeAgents`.)
+**The `agents` list the widget consumes** is the one `clawd-status sessions` gives each session (see "What clawd-status sessions
+adds" above for its fields and the rule for `station`): one record for each subagent in start order, at most 64, with `activity`
+`brief` from its start until its first tool. The widget does not trust it more than any other text from a hook payload:
+ids are cut to 64 characters, types to 24 and details to 80, an `activity` it does not know is `think`, `waiting` counts only when
+it is `true`, entries that are not objects (a `null`, a number, text) are skipped, a repeated or empty id gets a suffix so each agent
+has a Clawd of its own, and everything is drawn as plain text (`textFormat: Text.PlainText`), never as rich text. The
+placement's input key is built from the cleaned list, so a list of 10,000 nulls costs nothing and breaks nothing. `agents` that is
+present, even empty, wins over the count: a session whose subagents were only counted (`agents` empty, `subagents` not) has no
+subagent Clawds. Only when the key is absent altogether (a `clawd-status` older than the records) a `subagents` count above 0 makes
+that many subagents, all being briefed, at the meeting table, tagged `a1`, `a2` ... (`figures.mjs`: `normalizeAgents`.)
 
 **Figures** (`figures.mjs`, `figuresOf(sessions, book)`). One figure per session (its lead) and one per agent:
 `{ key, kind: 'lead' | 'sub', sid, agentId, station, pose, scarf, label, project, letter, accent }`. A lead's station is the
@@ -805,8 +801,10 @@ characters; a subagent's is its number, `a1`.
 **The book** (`track(book, sessions)`): the widget's memory between polls, kept by the office. A session gets the lowest free
 letter when it is first seen, keeps it until it ends and gives it back (letter 0 is A; the chip's accent is
 `accents[letter % 6]` of `theme.mjs`; past Z a chip is a number). A session's agents are numbered `a1`, `a2` ... in the
-order they are first seen and keep their number until they end; the count starts again at `a1` once a session has no agent. Keys
-in the book are prefixed, so an id like `__proto__` is still an id.
+order they are first seen and keep their number until they end; a number that is free again goes to the next agent that starts
+(the lowest free one), so the numbers of a session never run past the number of its agents at one time, and they start again at
+`a1` once a session has no agent. Keys in the book are prefixed, so an id like `__proto__` is still an id; a figure's key is
+`L:<session>` or `S:<session>:<agent>` with `:` and `%` in the ids escaped (`%3A`, `%25`), so two ids never make one key.
 
 **Styles** (`styles.mjs`): an office style is data:
 
@@ -816,9 +814,10 @@ in the book are prefixed, so an id like `__proto__` is still an id.
 | `width`, `height`, `room` | the scene in px (on the 4 px grid) and its picture in `package/contents/images/` |
 | `windows` | the openings the sky is painted into: `{ kind: 'tall' \| 'ribbon', x, y, w, h }` in px; a `tall` one is the shipped window (`skyparts.js`, moved), a `ribbon` is drawn by `ribbonRects(w, h, sky)` of `office.mjs` |
 | `lamps`, `labels` | the ceiling lamps' boxes, and the station names `{ x, y, text }` (a label must keep 4 px from a lamp and from the next label) |
-| `door`, `badge` | where a finished subagent walks to, `{ cx, feet }`; where the `+N` badge is |
+| `door`, `badge` | where a finished subagent walks to, `{ cx, feet }`; where the `+N more` badge is |
 | `maxFigures` | how many Clawds the scene draws (40) |
 | `bands` | the floors (`{ min, max }`: the highest and lowest a figure's feet may be) a crowd may spread over; Two floors has two |
+| `lift` | optional, `{ cx, feet: [one per band] }`: the lift between the floors. A Clawd that changes floor walks to it, rides it and walks out (`route()` of `office.mjs`) |
 | `zones` | station -> `{ lead, sub }`, each a zone |
 
 A **zone** is `{ grow, rows }`; a row is `{ cx, feet, px, dx, dy, n }`: `n` places, the k-th at `(cx + k dx, feet + k dy)`, where
@@ -830,46 +829,73 @@ or 3. The four styles' sizes and capacities:
 | Style | Scene | Lead places | Subagent places |
 |---|---|---|---|
 | `open` | 1040 x 560 | think 3, read 3, bash 3, web 3, write 3, meeting 1, waiting 2, ready 2, done 2, error 1, idle 1 | think 5, read 10, bash 9, web 3, write 5, meeting 4, waiting 3 |
-| `classic` | 820 x 400 | think 2, read 2, write 2, bash 2, web 2, the front row 1 each | think 3, read 3, write 3, bash 1, web 1, meeting 4, waiting 2 |
-| `wide` | 1280 x 400 | as classic | think 2, read 5, write 8, bash 3, web 4, meeting 4, waiting 3 |
-| `floors` | 872 x 640 | as classic, on the ground floor | think 2, read 6, write 16, bash 4, web 3, meeting 4, waiting 3 |
+| `classic` | 820 x 400 | think, read, write, bash and web 2 each, the front row 1 each | think 3, read 3, write 3, bash 1, web 1, meeting 4, waiting 2 |
+| `wide` | 1280 x 400 | as classic | think 2, read 5, write 17, bash 3, web 4, meeting 4, waiting 3 |
+| `floors` | 872 x 672 | as classic, on the ground floor | think 3, read 7, write 30, bash 4, web 4, meeting 4, waiting 3 |
 
-**Placement** (`office.mjs`, `place(figures, style)`; it returns `{ figures, overflow, chipOnly }`). It is pure, deterministic and
-about 0.7 ms for 40 figures (`tests/office.test.mjs` measures and holds it under 8 ms):
+**Placement** (`office.mjs`, `place(figures, style)`; it returns `{ figures, overflow, overflowLeads, overflowSubs, chipOnly }`). It is
+pure and deterministic, and bounded: the worst crowds (40 leads at one station or at the door, a lead with 39 subagents, eight leads
+with four briefed subagents each, three leads with twelve subagents that all ask) cost under 2 ms in node and 13 ms in the QML
+engine (`tests/office.test.mjs` holds node under 15 ms; `CLAWD_TIMINGS=1` prints the times).
 
 1. The order is the stack order, the first on top (it gets the highest `z`): the leads in the order given (most urgent first),
-   then the subagents of a session that asks for a permission, then the other subagents. The first `maxFigures` are drawn; the
-   rest are `overflow`, which Office.qml shows as `+N`.
+   then the subagents of a session that asks for a permission, then the other subagents. The first `maxFigures` are candidates;
+   the rest are `overflow`.
 2. The k-th figure of a zone takes the zone's k-th place (after the last one, the last row carries on in its own step), kept
-   inside the scene. If that is not free enough, it takes the nearest spot that is: a third of its sprite and a third of its whole
-   click box (sprite plus the 16 px strip of its tag, the same box `Office.qml`'s `MouseArea` has) must stay uncovered by the click
-   boxes of the figures before it, and no two figures may share a spot. The search goes sideways toward the middle of the scene
-   in 4 px steps, then to the next row, half a sprite lower or higher (`grow`), up to eight rows, inside the figure's floor band.
-3. Among the spots that are free enough, one whose tag would touch another tag (2 px apart at least) or a station label is
-   passed over for one that does not, when there is one. Tag widths are estimated at the widest they can be (a lead's up to its
-   sprite plus 6 px, a subagent's 44 px, a chip alone 14).
-4. When more than 14 figures are drawn (`office.crowdThreshold` of `theme.mjs`) a subagent's tag is its chip alone (`tagMode:
-   'chip'`).
+   inside the scene. **A figure is drawn only where a third of its sprite and a third of its whole click box (sprite plus the
+   16 px strip of its tag, the box `Office.qml`'s `MouseArea` has) stay uncovered by the click boxes of the figures before it**,
+   which also means no two share a spot. If its place does not do, it takes the nearest spot that does: sideways toward the middle
+   of the scene in 4 px steps (up to 40 each way), then to the next row, half a sprite lower or higher (`grow`), up to eight rows,
+   inside the figure's floor band. The search has a budget (200 spots for a lead, 160 for a subagent): a figure for which it finds
+   no spot is **not drawn and is counted** in `overflow` (`overflowLeads`: sessions, `overflowSubs`: subagents). Leads are placed
+   first, so they are left out only when the leads alone fill the room, and a subagent that asks is placed before the others, so
+   it is left out last. The overlap is measured with flat lists and no allocation per spot, with early exits (a box that covers
+   two thirds settles it).
+3. A subagent also steers clear of tags and labels: among the spots that keep the rule, one whose tag (estimated at the widest
+   it can be) would touch a tag placed before it (2 px apart at least) or a station label is passed over for one that does not.
+   A lead is not moved for its tag: its places are the room's (the shipped room's leads stand where they always did, pinned by
+   `tests/helpers/classic_leads_golden.json`, made with the public branch's `place()`), and its tag gives way instead.
+4. When more than 14 figures are candidates (`office.crowdThreshold` of `theme.mjs`) a subagent's tag is its chip alone
+   (`tagMode: 'chip'`).
+5. Each figure gets `tagMax`, how wide its tag may be: a lead's at most 98 px (its chip and 12 letters), a subagent's at most
+   what its label needs (44), a chip 14, and no more than the room its neighbours leave on the same line (two tags of one kind
+   each the distance between their middles less 2 px, a lead what a subagent's tag leaves it, and a subagent beside a lead too near
+   for that a chip alone), so that no two tags touch in any scene. The tag is as wide as its text needs, up to `tagMax`.
 
-`tests/styles.test.mjs` holds every style to the guarantee: each zone's capacity at its own places, a full house of every zone, the
-normal and the stress scenes, exactly 40 figures and more than that, 150 seeded random mixes per style, and that no figure stands on a
-station label.
+`tests/styles.test.mjs` holds every style to the guarantee, measured exactly on the real boxes and independently of `office.mjs`:
+each zone's capacity at its own places, a full house, the normal and the stress scenes, 40 figures and more, 150 seeded random
+mixes, and adversarial scenes (40 at one station for every station and kind, 12 leads at the door, three times the capacity of
+every zone together and zone by zone, 60 seeded mixes biased to one or two places with up to 12 sessions and 12 subagents each), in
+every one of which every drawn figure keeps its third, every other figure is counted, and `place()` takes under 15 ms.
 
-**Office.qml** binds it: a `ListModel` of figures keyed by `key`, updated in place so a Clawd that changes station walks
-(`Behavior` on `x` and `y`, 1.4 s, only while the popup is open and quiet mode is off). A figure that is no longer there but
-whose session is walks to the style's `door`, in the `done` pose, and is taken out after `office.leaveMs`; with the popup
-closed it is taken out at once, and so is everything when a style changes (a switch re-places every figure with no walk). A
-subagent's tooltip is `project · a2 · explore — Read · README.md`. All of the scene is on one item (`world`) at the style's own
-size, scaled by `zoom` (1, 0.75 or 0.5) in compact mode.
+**Office.qml** binds it: a `ListModel` of figures keyed by `key`, updated in place so a Clawd that changes station walks. **While the
+popup is closed nothing is placed** (the panel icon needs no positions; the letters and numbers of the book are kept all the same):
+the sessions that moved meanwhile are placed once, where they belong with no walk, when it opens. (`placeClosed` places anyway: the
+tests and the docs' pictures draw the office settled.) A walk is 1.4 s (`walkMs`), only while the popup is open and quiet mode is
+off, an animation of `x` and `y` that Office.qml drives itself: a straight line, or, in a style with a `lift` and between its
+floors, `route()`: to the lift on the Clawd's floor, a ride in its shaft (`rideMs`, 0.6 s), and out to its spot; no timer is
+involved. A figure that is no longer there but whose session is walks to the style's `door` (by the lift if it is on the other
+floor), in the `done` pose, and is taken out `leaveMs` after it set off, each at its own time (a 250 ms tick that runs only while
+one is on its way); at most 12 are on their way at once, the one that left longest ago goes first when there are more; with the
+popup closed or quiet they are taken out at once, and so is everything when a style changes (a switch re-places every figure with
+no walk). A subagent's tooltip is `project · a2 · explore — Read · README.md`. All of the scene is on one item (`world`) at the
+style's own size, scaled by `zoom` (1, 0.75 or 0.5) in compact mode; the name tags (chips alone below 1), the labels that fit
+(`labelsAt()`: all at 1, those that do not touch at 0.75, none at 0.5) and the badge are undone against the zoom so they are text
+at its own size on top of the scaled art.
 
 **Compact mode** (`compact.mjs`, `pickLevel(spec, avail)`): the popup's height at each of four levels (full; a list of three
 rows and Services folded; the same with the office at 0.75; at 0.5) is worked out from the heights of its parts (`Popup.qml`'s
-`levelSpec`; the figures agree with the real popup to the pixel, `tst_styles.qml` checks that the popup fits), and the first level
-that fits the screen's available area less a 40 px frame margin, **with room for an opened session row** (200 px at full size, 80
-in compact mode), is taken; on a small screen where none has that room, the first that fits with every row closed; else the
-smallest. `main.qml` passes in the area: `Plasmoid.availableScreenRect`, or the screen's `desktopAvailableWidth` and
-`desktopAvailableHeight` where that is missing. A level changes nothing but the office's zoom, the list's row cap, whether the
-Services section is folded and the list's height while a row is open.
+`levelSpec`), and the first level that fits the screen's available area less a 40 px frame margin, **with room for an opened
+session row** (200 px at full size, 80 in compact mode), is taken; on a small screen where none has that room, the first that fits
+with every row closed; else the smallest. **The level is chosen from the screen and the style only**: the spec takes the list at its
+full row count and the Recently finished line closed whatever they hold, so opening a row, the Recently finished list or the
+Services section, or a different number of sessions, never changes the zoom (the lists scroll: in compact mode the Recently
+finished list shows two rows, and an open session row gets the room that is left). The popup's content is at least
+`sizes.popupMin` (700 px) wide: the header at its full labels and a usable detail column need that, and an office smaller than that
+(0.75 or 0.5) is centred on a band of the scene's colour. `main.qml` passes in the area: `Plasmoid.availableScreenRect`, or the
+screen's `desktopAvailableWidth` and `desktopAvailableHeight` where that is missing. A level changes nothing but the office's
+zoom, the list's row cap, whether the Services section is folded and the list's height while a row is open. (The error strip
+under the header, five seconds at most, is not in the spec.)
 
 **The configuration** is `officeStyle` in `package/contents/config/main.xml` (a string, default `open`). `main.qml` reads it through
 `styleOf()`, so a value that no style has (a configuration written by another version) is the default style, and writes it when the
@@ -882,7 +908,7 @@ in `docs/reference/Office.dc.html`; `tools/extract_office_svg.py` checks it, tak
 that from the time of day, see `skyparts.js`) and writes `package/contents/images/office.svg`. To change the room, edit
 the reference and run the extractor (it writes the same bytes every time); do not edit `office.svg` or `skyparts.js`.
 
-The other three rooms (Open plan 260 x 140 cells, Wide 320 x 100, Two floors 218 x 160) are drawn by `tools/office_art/`:
+The other three rooms (Open plan 260 x 140 cells, Wide 320 x 100, Two floors 218 x 168) are drawn by `tools/office_art/`:
 `rooms.py` builds each from the original room's own furniture (`pieces.py` cuts it out of `office.svg` by paint order; `shell()`
 in `furniture.py` redraws its walls, floor and lamps, and `tests/test_office_art.py` checks that the two together reproduce
 `office.svg` pixel for pixel) and the generators of `furniture.py` (bookcase, bench, console, rug, window ribbon ...), `validate.py`
