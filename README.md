@@ -240,17 +240,21 @@ happening. There are three places to see it:
   no note on the first opening after plasmashell starts.
 
 The history is read when the popup opens and every 15 seconds while it is open, never while it is closed, and in Quiet mode
-only when the popup opens. The ordinary session poll, once a second, does not read it.
+only when the popup opens. The ordinary session poll, once a second, does not read it; the one exception is that when it drops
+a session whose process has gone, it writes that session's end into its history.
 
 **What is stored.** Each session has one file, `~/.local/state/clawd-panel/history/<session_id>.jsonl` (mode 0600, in a
 folder of mode 0700), with one line for each change of state, and one when a session starts or ends: the time, the state, the
 activity, the detail line, the project (the last part of the folder, never the whole path) and the account label and colour.
-That is no more than the session file already holds. A session keeps its last 500 lines, and the files of sessions that ended
-more than 24 hours ago are deleted the next time the popup is opened. Nothing leaves your computer.
+These are the same kinds of fields the session file holds, but the session file only holds the present and the history keeps the
+past details too: up to 500 changes for as long as the session lives, and for 24 hours after it ended. A session keeps its last
+500 lines, and the files of sessions that ended more than 24 hours ago are deleted the next time the popup is opened. Nothing
+leaves your computer.
 
 **To turn it off,** create an empty file: `touch ~/.local/state/clawd-panel/no-history`. The hook then appends nothing, the
-popup shows no timeline and no Recently finished line, and nothing is read. `rm` the file to turn it on again. What was
-recorded before stays where it is: delete it with `rm -r ~/.local/state/clawd-panel/history`. The format, the command that
+popup shows no timeline and no Recently finished line. `rm` the file to turn it on again. Switching it off does not make what was
+recorded permanent: the popup still deletes the files that are past their 24 hours whenever it opens, it just adds nothing. To
+delete everything at once: `rm -r ~/.local/state/clawd-panel/history`. The format, the command that
 reads it and the details of the clean-up are in [docs/INTERNALS.md](docs/INTERNALS.md#history).
 
 ### Two accounts

@@ -115,7 +115,7 @@ Subagents counted without an `agent_id` have no start time and never expire; a S
 `bin/clawd-status sessions` is what the widget polls. It prints one line:
 
 ```json
-{"sessions":[…],"quiet":false,"most_urgent":"waiting","waiting":1}
+{"sessions":[…],"quiet":false,"history":true,"most_urgent":"waiting","waiting":1}
 ```
 
 Each session is its file plus:
@@ -129,7 +129,10 @@ Each session is its file plus:
 - `age_s`: seconds since `since`.
 
 Sessions whose process is gone are dropped, and their files are deleted. A file that is not a session (half written, wrong
-shape) is skipped and left alone. `quiet` says whether the quiet file exists.
+shape) is skipped and left alone. `quiet` says whether the quiet file exists, and `history` is false while the file
+`no-history` exists (see [History](#history)): the widget keeps room for the timeline and the Recently finished line only while
+it is true, so it knows that before the popup has ever been opened. A script without the key means true. When it drops a
+session whose process is gone, it also writes that session's end into its history; see below.
 
 `bin/clawd-status services [--gpu]` prints one line with the keys `services` (a list, one entry per service of
 `services.json`) and `gpu` (see [Services](#services)). Every probe has a time limit and gives empty values when it fails,
@@ -164,16 +167,19 @@ overlapping hooks append whole lines in the order in which they changed the sess
 | `prev_detail` | The detail the previous state ended with: `Edit · index.md` for a `working` that ends in `waiting`. Missing on the first line of a session. It is what names a working stretch (the last tool it used) |
 | `lost` | `true` on an `ended` line that the hook did not write (see below) |
 
-**Privacy.** A line holds no more than the session file already holds: no folder path (only its last part), no session id
-(the file name has it), no prompt text, and the details are the same cut, one-line tool commands. A command that is in a
-session file is therefore also in the history, for as long as the history keeps it (24 hours after the session ended).
-Nothing is sent anywhere.
+**Privacy.** A line holds the same kinds of fields as the session file, and in the same form: no folder path (only its last part,
+folded to one line and cut to 80 characters), no session id (the file name has it), no prompt text, and the details are the same
+cut, one-line tool commands. What the session file does not do is forget: it holds only the present, while the history keeps
+the past details too, up to 500 changes of state for as long as the session lives and 24 hours after it ended. A command that
+was once in a session file can therefore be in the history long after the session file changed. Nothing is sent anywhere.
 
 **Turning it off.** An empty file `~/.local/state/clawd-panel/no-history` (`$CLAWD_STATE_DIR/no-history`) makes the hook append
-nothing, and `clawd-status history` answer `{"enabled": false, ...}` without reading anything; the widget then shows no
-timeline and no Recently finished line. Removing the file turns it on again. Nothing is deleted when it is created: the files
-already there stay until they age out (the clean-up is switched off with the history: they only age out once it is on again),
-or until you remove the folder.
+nothing and `clawd-status sessions` write no end, `clawd-status sessions` say `"history": false`, and `clawd-status history`
+answer `{"enabled": false, ...}` with nothing in it; the widget then shows no timeline and no Recently finished line. Removing
+the file turns it on again. The switch stops the recording and the showing, not the expiry: a full `history` look (the popup
+asks once whenever it opens) still deletes the files that are past their time and cuts the long ones, so what was recorded
+before is gone 24 hours after its session ended and is not made permanent by switching the history off. It adds no line. Nothing
+is deleted at once when the file is created; `rm -r ~/.local/state/clawd-panel/history` does that.
 
 **What the end of a session looks like.** `SessionEnd` appends `{"state":"ended","detail":"Session ended",...}` and then
 deletes the session file. A session whose process died without a SessionEnd (a killed terminal, a crash) is dropped by
@@ -186,8 +192,9 @@ shown for a live session.
 ### clawd-status history
 
 `bin/clawd-status history [--since <epoch>] [<session_id>]` prints one line. The widget runs it when the popup opens and every
-15 s while it is open, and never while it is closed (`sessions` does not read the history at all, so the once-a-second poll
-costs what it did).
+15 s while it is open, and never while it is closed. `sessions` reads a history file in one case only: when it drops a session
+whose process is gone and that session has a history, it reads the file's last line (to see whether the end is already
+there), takes the session's lock, looks again, and appends the end. So the once-a-second poll costs what it did.
 
 ```json
 {"enabled":true,"now":1797700500,"since":1797614100,
@@ -203,7 +210,8 @@ costs what it did).
  "ended_count":1}
 ```
 
-- **enabled:** false while `no-history` exists; then `live` and `ended` are empty and nothing was read or changed.
+- **enabled:** false while `no-history` exists; then `live` and `ended` are empty. Only the expiry below still happens (and
+  with a session id nothing at all).
 - **now, since:** the script's clock, and the start of the window: `--since`, by default 24 h before now
   (`$CLAWD_HISTORY_TTL` seconds, 86400).
 - **live:** every session that has a session file and a history that does not end with an `ended` line and has at least one
@@ -234,19 +242,30 @@ A full look (no session id) does the housekeeping, so that the files stay small:
 | No session file and no `ended` line | its newest state line is more than 24 h old | the file is deleted |
 | The same, younger | | the file gets an `ended` line with `lost: true` at `now`, and the session shows as ended |
 | Nothing readable | no line that parses as a state, and no session file | the file is deleted (one that a live session owns stays) |
+| An empty file | zero bytes, and no session file (a session may be about to write its first line) | the file is deleted |
+| A leftover of a trim | `.<session id>.<pid>.tmp` of exactly that shape, a plain file, more than 60 s old | deleted (a younger one may be another look's trim at work) |
 | An over-long file | more than 500 lines (`$CLAWD_HISTORY_MAX_LINES`), blank and damaged ones counting | cut to its last 500, through a temporary file and `mv`, while holding the session's lock (the hook's); if the lock is held for more than 2 s the cut waits for the next look |
 | Anything else in the folder | a name that is not `<session id>.jsonl`, a link, a folder | never touched |
 
-A line that does not parse as a JSON object with a number `t` and one of the five states (or `ended`) is skipped, and a time
-that goes back is raised to the one before it, so a damaged file or a clock that moved gives a shorter timeline, never an error. A
+All of that also happens while the history is off (see "Turning it off"), except for the one thing that adds a line: a file
+with no session and no end is not given its end.
+
+A line that does not parse as a JSON object with a number `t` and one of the five states (or `ended`) is skipped, a time that
+goes back is raised to the one before it, a time after now is read as now (so a clock that was set back, or a wrong line, does
+not pin the lines after it, or an end, to the future), and an `ended` line right after another one is dropped (the same end
+written twice when the hook's SessionEnd and the end `sessions` writes for a dead process meet; both writers look at the end of
+the file again after they get the session's lock, so it is rare). A damaged file or a clock that moved gives a shorter timeline, never an error. A
 live session keeps its file however old it is: only the last 500 lines are kept. Because the trim is by line, the start of a
 very long session can be lost: its duration is then counted from the oldest line that is left.
 
 ### The widget
 
 `Backend.qml` runs `clawd-status history` when the popup opens (whatever Quiet mode says), then every 15 seconds while it is open
-and Quiet mode is off, and never while it is closed. A history that says `enabled: false` stops that timer until the popup is
-next opened. `package/contents/code/history.mjs` does the rest (it has the tests in `tests/history.test.mjs`):
+and Quiet mode is off, and never while it is closed. A history that says `enabled: false`, or a sessions poll that says
+`"history": false`, stops that timer (the opening's read still happens: it is what expires old files); and the popup makes no
+room for the history until both say it is on, which they do from the first sessions poll, before the popup is first opened.
+A poll that is silent for 20 s is dropped and asked again; each poll ends in its own `#<n>` comment so that the engine never
+answers the new one with the process that is still hanging. `package/contents/code/history.mjs` does the rest (it has the tests in `tests/history.test.mjs`):
 
 - **The strip** (`Timeline.qml`): the segments laid out over the row's width in whole pixels, each as wide as its share of the
   time and at least 3 pixels (`sizes.timelineMin`); what the narrow ones take extra comes off the widest. The open segment ends
