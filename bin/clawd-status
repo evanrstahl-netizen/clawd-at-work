@@ -23,8 +23,10 @@
 # keeps room for the history only while it is true, so it knows before it has ever asked for one).
 # A pruned session that has a history file (see below) and no `ended` line at its end gets one, with "lost": true: the hook
 # would have written it at SessionEnd, so a session that died without one shows as ended, not as running for ever. That costs
-# one more jq call, only when such a session is pruned. That is the one time `sessions` touches a history file: it reads its
-# last line and appends that one (under the session's lock, looking again once it has it); it reads no history otherwise.
+# one more jq call, only when such a session is pruned. That is the one time `sessions` touches a history file: it reads the
+# whole file (a builtin, a few hundred lines at most) to see whether its last line is already an end, takes the session's lock,
+# looks again at that and at the session file (one whose pid and pid_start are no longer the dead process's has been resumed:
+# it gets no end, and its files are kept) and appends the end; it reads no history otherwise.
 #
 # history: {"enabled": bool, "now": int, "since": int,
 #           "live": [{session_id, project, account: {label, color}, started_at, clipped, segments: [...], totals: {...}}],
@@ -147,7 +149,7 @@ $ARGS.positional as $p
 JQ
 
     local -a lines=() dead=()
-    local -A dead_rec=()
+    local -A dead_rec=() dead_pid=() dead_start=() replaced=()
     local live="" line rest pid start state rec stat nwait=0 first=null count=0
     if (( ${#args[@]} )); then
         local out
@@ -176,7 +178,7 @@ JQ
         fi
         if [[ -z $stat ]]; then
             dead+=("$dir/$name.json" "$dir/.$name.lock" "$state_dir/notified/$name")
-            dead_rec[$name]=$rec
+            dead_rec[$name]=$rec dead_pid[$name]=$pid dead_start[$name]=$start
             continue
         fi
         live+=${live:+,}$rec
@@ -201,7 +203,20 @@ JQ
 
     if (( ${#dead[@]} )); then
         end_histories
-        rm -f -- "${dead[@]}"
+        if (( ${#replaced[@]} )); then
+            # a session id that started again (a resume) while the lock was awaited has a new session file, which is not ours to delete
+            local -a gone=()
+            local p
+            for p in "${dead[@]}"; do
+                name=${p##*/}
+                name=${name#.}
+                name=${name%.json}
+                name=${name%.lock}
+                [[ -n ${replaced[$name]-} ]] || gone+=("$p")
+            done
+            dead=("${gone[@]}")
+        fi
+        (( ${#dead[@]} )) && rm -f -- "${dead[@]}"
     fi
 
     printf '{"sessions":[%s],"quiet":%s,"history":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$history_on" "$first" "$nwait"
@@ -489,9 +504,23 @@ hist_ends_with_end() {
     return 1
 }
 
+# hist_same_dead_process <session id>: whether the session file is, still, the one of the process that was found dead (or is gone):
+# its pid and pid_start are the ones in dead_pid and dead_start (`-` for none). Read under the session's lock, where the hook, which
+# holds it while it writes the file, cannot change it.
+hist_same_dead_process() {
+    local f=$state_dir/sessions/$1.json content= pid= start=-
+    [[ -e $f ]] || return 0
+    IFS= read -r -N 65536 content < "$f"
+    [[ $content =~ \"pid\":[[:space:]]*([0-9]+) ]] && pid=${BASH_REMATCH[1]}
+    [[ $content =~ \"pid_start\":[[:space:]]*\"([0-9]+)\" ]] && start=${BASH_REMATCH[1]}
+    [[ $pid == "${dead_pid[$1]}" && $start == "${dead_start[$1]}" ]]
+}
+
 # end_histories: for every session `sessions` is about to delete (the records are in dead_rec, by session id) that has a
 # history file which does not end with an `ended` line: appends the end the hook never wrote. With no history file, or with
-# the history off, nothing happens, and no process is started.
+# the history off, nothing happens, and no process is started. Once it holds the lock it looks again at the end of the file
+# (the hook's own SessionEnd may have come first) and at the session file: one that is another process by now (the session id
+# was resumed) gets no end, and is put in `replaced`, which keeps its files from being deleted.
 end_histories() {
     local name file marker
     [[ -e $state_dir/no-history ]] && return 0
@@ -512,7 +541,11 @@ end_histories() {
         [[ -n $marker ]] || continue
         # the hook's own SessionEnd may have come in the meantime (it holds this lock while it appends): look again
         hist_lock "$name"
-        hist_ends_with_end "$file" || printf '%s\n' "$marker" >> "$file"
+        if hist_same_dead_process "$name"; then
+            hist_ends_with_end "$file" || printf '%s\n' "$marker" >> "$file"
+        else
+            replaced[$name]=1
+        fi
         hist_unlock
     done
 }
@@ -686,10 +719,18 @@ JQ
             if [[ -s $f ]]; then
                 files+=("$f")
             elif [[ ! -e $state_dir/sessions/$name.json ]]; then
-                empty+=("$f")      # nothing in it, and no session that could be about to write its first line
+                empty+=("$name")   # nothing in it, and no session that could be about to write its first line
             fi
         done
-        (( ${#empty[@]} )) && rm -f -- "${empty[@]}"
+        for name in "${empty[@]}"; do
+            # under the session's lock, which the hook holds while it writes: and looked at again once it is ours. A lock that is held
+            # (for more than 2 s) means somebody is at work there: the file stays until the next look.
+            f=$hist_dir/$name.jsonl
+            if hist_lock "$name"; then
+                [[ -s $f || -e $state_dir/sessions/$name.json ]] || rm -f -- "$f"
+            fi
+            hist_unlock
+        done
         stale_temporaries
     fi
     if (( ! ${#files[@]} )); then

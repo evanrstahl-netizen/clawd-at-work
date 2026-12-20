@@ -14,7 +14,7 @@ import threading
 import time
 import unittest
 
-from tests.test_status import SID, StatusCase, T0, sid
+from tests.test_status import SID, STATUS, StatusCase, T0, sid
 
 DAY = 86400
 OTHER = {"label": "Other", "color": "#c8ced4"}
@@ -616,6 +616,35 @@ class EmptyFiles(HistoryCase):
         self.assertEqual(sorted(p.name for p in self.history.iterdir()), [f"{sid(2)}.jsonl", f"{sid(3)}.jsonl"])
         self.assertEqual([e["session_id"] for e in doc["live"]], [sid(3)])
 
+    def test_an_empty_file_is_left_alone_while_its_sessions_lock_is_held(self):
+        # the lock is the hook's: held, someone may be about to write into the file; the look waits 2 s for it and goes on without
+        self.write_history([], sid(1), raw="")
+        (self.sessions).mkdir(exist_ok=True)
+        lock = self.sessions / f".{sid(1)}.lock"
+        with open(lock, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            done = self.run_status("history")
+            self.assertEqual((done.returncode, done.stderr), (0, b""))
+            self.assertTrue(self.history_path(sid(1)).exists())
+        self.assertEqual(self.doc("history"), EMPTY_DOC)           # the next look, with nobody holding it
+        self.assertFalse(self.history_path(sid(1)).exists())
+
+    def test_an_empty_file_that_got_its_line_while_the_look_waited_is_kept(self):
+        self.write_history([], sid(1), raw="")
+        (self.sessions).mkdir(exist_ok=True)
+        lock = self.sessions / f".{sid(1)}.lock"
+        with open(lock, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            proc = subprocess.Popen([str(STATUS), "history"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env(T0))
+            time.sleep(0.5)
+            self.write_session(sid(1), state="working")         # a session starts, writes its file ...
+            with open(self.history_path(sid(1)), "a") as f:     # ... and its first line, then lets go
+                f.write(json.dumps(line(T0 - 1, "working")) + "\n")
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual((proc.returncode, err), (0, b""))
+        self.assertEqual(len(self.lines_of(sid(1))), 1)
+        self.assertEqual([e["session_id"] for e in json.loads(out)["live"]] + [e["session_id"] for e in json.loads(out)["ended"]], [])
+
     def test_one_session_id_is_read_only_and_leaves_an_empty_file_alone(self):
         self.write_history([], sid(1), raw="")
         self.assertEqual(self.doc("history", sid(1)), EMPTY_DOC)
@@ -882,7 +911,6 @@ class TheEndIsWrittenOnce(HistoryCase):
         return subprocess.Popen([str(self.status_path()), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env(T0))
 
     def status_path(self):
-        from tests.test_status import STATUS
         return STATUS
 
     def append_end(self):
@@ -902,6 +930,36 @@ class TheEndIsWrittenOnce(HistoryCase):
         self.hold_the_lock_while(lambda: self.popen("sessions"), lambda: None)
         self.assertEqual([l["state"] for l in self.lines_of()], ["working", "ended"])
         self.assertIs(self.lines_of()[-1]["lost"], True)
+
+    def test_a_session_that_was_resumed_meanwhile_is_left_alone(self):
+        # `sessions` found the process dead and goes for the session's lock; before it gets it, the same session id starts again
+        # (a resume: a new process, a new session file, the hook's own `ready` line). It must neither get an end nor lose its files.
+        self.write_session(SID, pid=self.exited_pid(), pid_start="1", state="working")
+        self.write_rate()
+        self.write_history([line(T0 - 200, "working", "Thinking")])
+
+        def resume():
+            self.write_session(SID, state="ready", detail="New session", since=T0)      # this process: alive
+            with open(self.history_path(), "a") as f:
+                f.write(json.dumps(line(T0, "ready", "New session")) + "\n")
+
+        self.hold_the_lock_while(lambda: self.popen("sessions"), resume)
+        self.assertEqual([l["state"] for l in self.lines_of()], ["working", "ready"])         # no end in between
+        self.assertTrue((self.sessions / f"{SID}.json").exists())
+        self.assertEqual(json.loads((self.sessions / f"{SID}.json").read_text())["pid"], os.getpid())
+        self.assertTrue((self.sessions / f".{SID}.lock").exists())
+        self.assertTrue((self.notified / SID).exists())
+        self.assertEqual(self.listed(self.doc("sessions")), [SID])                           # and the next poll lists it
+
+    def test_the_same_dead_process_is_still_ended_when_only_its_file_was_rewritten(self):
+        # the hook rewrote the session file (an event) while `sessions` waited for the lock: the process is the same one
+        dead = self.exited_pid()
+        self.write_session(SID, pid=dead, pid_start="1", state="working")
+        self.write_history([line(T0 - 200, "working", "Thinking")])
+        self.hold_the_lock_while(lambda: self.popen("sessions"),
+                                 lambda: self.write_session(SID, pid=dead, pid_start="1", state="waiting", detail="Wants to run Bash: ls"))
+        self.assertEqual([l["state"] for l in self.lines_of()], ["working", "ended"])
+        self.assertFalse((self.sessions / f"{SID}.json").exists())
 
     def test_a_full_look_looks_again_after_it_gets_the_lock(self):
         # no session file, but the lock file the hook left behind
