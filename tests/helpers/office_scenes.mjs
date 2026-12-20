@@ -66,9 +66,14 @@ export function spriteBox(o) {
   return { x0: o.left, y0: o.top, x1: o.left + 24 * o.px, y1: o.top + 16 * o.px };
 }
 
-export function hitBox(o) {
+// The strip under a sprite at `zoom`: Office.qml draws the tag at its own size, so below zoom 1 it is taller in scene units.
+export function stripAt(zoom = 1) {
+  return 2 + 14 / zoom;
+}
+
+export function hitBox(o, zoom = 1) {
   const b = spriteBox(o);
-  return { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 + TAG_STRIP };
+  return { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 + stripAt(zoom) };
 }
 
 // The area of `box` that no box in `above` covers, exactly: the boxes' edges cut `box` into cells, and a cell is free when none of
@@ -98,10 +103,10 @@ function freeArea(box, above) {
 }
 
 // The share of entry i's sprite, and of its whole click box, that the click boxes of entries 0..i-1 (the ones drawn above it) leave free.
-export function clickable(figures, i) {
-  const above = figures.slice(0, i).map(hitBox);
+export function clickable(figures, i, zoom = 1) {
+  const above = figures.slice(0, i).map((o) => hitBox(o, zoom));
   const s = spriteBox(figures[i]);
-  const h = hitBox(figures[i]);
+  const h = hitBox(figures[i], zoom);
   const spriteTotal = (s.x1 - s.x0) * (s.y1 - s.y0);
   const wholeTotal = (h.x1 - h.x0) * (h.y1 - h.y0);
   const spriteSeen = freeArea(s, above);
@@ -111,7 +116,7 @@ export function clickable(figures, i) {
 
 // The guarantee: every figure inside the scene (name tag too), no two on one spot, at least a third of its sprite and of its whole
 // click box uncovered by the boxes above it.
-export function checkCrowd(figures, style, label) {
+export function checkCrowd(figures, style, label, zoom = 1) {
   const keys = new Set();
   figures.forEach((o, i) => {
     const b = spriteBox(o);
@@ -119,13 +124,13 @@ export function checkCrowd(figures, style, label) {
     assert.ok(Number.isInteger(o.left) && Number.isInteger(o.top), `${where}: not on whole pixels`);
     assert.ok(b.x0 >= 0 && b.x1 <= style.width, `${where}: outside the scene sideways`);
     assert.ok(b.y0 >= 0 && b.y1 <= style.height, `${where}: sprite outside the scene`);
-    assert.ok(hitBox(o).y1 <= style.height, `${where}: name tag outside the scene`);
+    assert.ok(hitBox(o, zoom).y1 <= style.height, `${where}: name tag outside the scene`);
     assert.ok(o.px === 2 || o.px === 3 || o.px === 4, `${where}: px`);
     const key = o.left + ',' + o.top;
     assert.ok(!keys.has(key), `${where}: ${key} is taken by another Clawd`);
     assert.ok(o.tagMax >= 14 && o.tagMax <= 98, `${where}: tagMax ${o.tagMax}`);
     keys.add(key);
-    const c = clickable(figures, i);
+    const c = clickable(figures, i, zoom);
     assert.ok(c.spriteSeen * 3 >= c.spriteTotal, `${where}: only ${c.sprite.toFixed(2)} of its sprite is clickable`);
     assert.ok(c.wholeSeen * 3 >= c.wholeTotal, `${where}: only ${c.whole.toFixed(2)} of its click box is free`);
   });

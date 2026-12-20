@@ -833,23 +833,28 @@ or 3. The four styles' sizes and capacities:
 | `wide` | 1280 x 400 | as classic | think 2, read 5, write 17, bash 3, web 4, meeting 4, waiting 3 |
 | `floors` | 872 x 672 | as classic, on the ground floor | think 3, read 7, write 30, bash 4, web 4, meeting 4, waiting 3 |
 
-**Placement** (`office.mjs`, `place(figures, style)`; it returns `{ figures, overflow, overflowLeads, overflowSubs, chipOnly }`). It is
+**Placement** (`office.mjs`, `place(figures, style, { zoom })`; it returns `{ figures, overflow, overflowLeads, overflowSubs, chipOnly }`). It is
 pure and deterministic, and bounded: the worst crowds (40 leads at one station or at the door, a lead with 39 subagents, eight leads
 with four briefed subagents each, three leads with twelve subagents that all ask) cost under 2 ms in node and 13 ms in the QML
-engine (`tests/office.test.mjs` holds node under 15 ms; `CLAWD_TIMINGS=1` prints the times).
+engine at zoom 1 (17 ms at worst at zoom 0.5, where a refused figure scans more; `tests/office_round2.test.mjs` counts the spots measured and holds them to the budgets below; `tests/office.test.mjs` holds node under 15 ms; `CLAWD_TIMINGS=1` prints the times).
 
 1. The order is the stack order, the first on top (it gets the highest `z`): the leads in the order given (most urgent first),
    then the subagents of a session that asks for a permission, then the other subagents. The first `maxFigures` are candidates;
    the rest are `overflow`.
 2. The k-th figure of a zone takes the zone's k-th place (after the last one, the last row carries on in its own step), kept
    inside the scene. **A figure is drawn only where a third of its sprite and a third of its whole click box (sprite plus the
-   16 px strip of its tag, the box `Office.qml`'s `MouseArea` has) stay uncovered by the click boxes of the figures before it**,
+   strip of its tag, the box `Office.qml`'s `MouseArea` has: `2 + 14 / zoom` px, so 16 at zoom 1 and 30 at 0.5, because the tag is drawn at its own size) stay uncovered by the click boxes of the figures before it**,
    which also means no two share a spot. If its place does not do, it takes the nearest spot that does: sideways toward the middle
    of the scene in 4 px steps (up to 40 each way), then to the next row, half a sprite lower or higher (`grow`), up to eight rows,
    inside the figure's floor band. The search has a budget (200 spots for a lead, 160 for a subagent): a figure for which it finds
    no spot is **not drawn and is counted** in `overflow` (`overflowLeads`: sessions, `overflowSubs`: subagents). Leads are placed
    first, so they are left out only when the leads alone fill the room, and a subagent that asks is placed before the others, so
-   it is left out last. The overlap is measured with flat lists and no allocation per spot, with early exits (a box that covers
+   it is left out last. **A figure that needs the user is drawn in preference to any that does not:** a subagent that asks is first
+   tried at the door; if the door has no spot, at the zone of its own activity (`workAt`, kept with its waiting pose); and if that has
+   none either, the subagent placed last that does not ask (never a lead) is taken out, one after another, until the asking one finds
+   the spot that left (it then stands last in `figures`, underneath). These retries and evictions share a budget of 1,280 spots per
+   call (`RETRY_BUDGET`); `placeStats()` returns what the last call spent. Below zoom 1 every tag is its chip alone, drawn at its own
+   size, so the strip and the tags in the collision tests are taller and wider in scene units. The overlap is measured with flat lists and no allocation per spot, with early exits (a box that covers
    two thirds settles it).
 3. A subagent also steers clear of tags and labels: among the spots that keep the rule, one whose tag (estimated at the widest
    it can be) would touch a tag placed before it (2 px apart at least) or a station label is passed over for one that does not.
@@ -870,13 +875,13 @@ every one of which every drawn figure keeps its third, every other figure is cou
 
 **Office.qml** binds it: a `ListModel` of figures keyed by `key`, updated in place so a Clawd that changes station walks. **While the
 popup is closed nothing is placed** (the panel icon needs no positions; the letters and numbers of the book are kept all the same):
-the sessions that moved meanwhile are placed once, where they belong with no walk, when it opens. (`placeClosed` places anyway: the
+the sessions that moved meanwhile are placed once, where they belong with no walk, when it opens. The office considers the first `figures.MAX_SESSIONS` (40) sessions of the list (it is in order of urgency; each has at most 64 agents), so a poll's work does not grow with its input; the sessions past that are counted in the badge. A change of zoom places every figure again (the click box depends on it). (`placeClosed` places anyway: the
 tests and the docs' pictures draw the office settled.) A walk is 1.4 s (`walkMs`), only while the popup is open and quiet mode is
 off, an animation of `x` and `y` that Office.qml drives itself: a straight line, or, in a style with a `lift` and between its
 floors, `route()`: to the lift on the Clawd's floor, a ride in its shaft (`rideMs`, 0.6 s), and out to its spot; no timer is
 involved. A figure that is no longer there but whose session is walks to the style's `door` (by the lift if it is on the other
-floor), in the `done` pose, and is taken out `leaveMs` after it set off, each at its own time (a 250 ms tick that runs only while
-one is on its way); at most 12 are on their way at once, the one that left longest ago goes first when there are more; with the
+floor), in the `done` pose, and is taken out `leaveMs` after it set off, each at its own time (a tick of `office.sweepMs`, 250 ms, that runs only while
+one is on its way); at most `office.maxLeaving` (12) are on their way at once, the one that left longest ago goes first when there are more; with the
 popup closed or quiet they are taken out at once, and so is everything when a style changes (a switch re-places every figure with
 no walk). A subagent's tooltip is `project · a2 · explore — Read · README.md`. All of the scene is on one item (`world`) at the
 style's own size, scaled by `zoom` (1, 0.75 or 0.5) in compact mode; the name tags (chips alone below 1), the labels that fit
@@ -890,7 +895,7 @@ session row** (200 px at full size, 80 in compact mode), is taken; on a small sc
 with every row closed; else the smallest. **The level is chosen from the screen and the style only**: the spec takes the list at its
 full row count and the Recently finished line closed whatever they hold, so opening a row, the Recently finished list or the
 Services section, or a different number of sessions, never changes the zoom (the lists scroll: in compact mode the Recently
-finished list shows two rows, and an open session row gets the room that is left). The popup's content is at least
+finished list shows two rows, and an open session row gets the room that is left). An opened row scrolls into view (`revealSelected`): all of it when it fits the list, its end, with the buttons, when it is taller. The popup's content is at least
 `sizes.popupMin` (700 px) wide: the header at its full labels and a usable detail column need that, and an office smaller than that
 (0.75 or 0.5) is centred on a band of the scene's colour. `main.qml` passes in the area: `Plasmoid.availableScreenRect`, or the
 screen's `desktopAvailableWidth` and `desktopAvailableHeight` where that is missing. A level changes nothing but the office's

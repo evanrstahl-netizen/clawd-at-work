@@ -975,6 +975,53 @@ Item {
             popup.popupOpen = false;
         }
 
+        function test_with_departures_closer_than_the_sweep_tick_no_leaving_clawd_outlives_its_time_by_more_than_one_tick() {
+            popup.popupOpen = true;
+            const mk = function (n) {
+                return withAgents(session("fast", "fast", "working", "read", { activity: "read" }), Array.from({ length: n }, function () { return ["read"]; }));
+            };
+            show([mk(18)]);
+            compare(named("clawd").length, 19);
+            const office = one("world").parent;
+            verify(Theme.office.sweepMs > 200, "the departures below are closer than a tick");
+            let worst = 0;
+            let leftAtOnce = 0;
+            // one subagent leaves every 240 ms for 4.3 s: longer than the time each is given, and closer than the 250 ms tick (and few enough for the cap of twelve not to be what removes them) (the cadence is
+            // held to the clock, not to the waits), so a timer that starts over at each departure would not fire until they stop
+            const t0 = Date.now();
+            for (let n = 17; n >= 0; n--) {
+                wait(Math.max(1, t0 + (17 - n) * 240 - Date.now()));
+                show([mk(n)]);
+                const now = Date.now();
+                let count = 0;
+                for (const k in office.leaveTimes) {
+                    worst = Math.max(worst, now - office.leaveTimes[k]);
+                    count += 1;
+                }
+                leftAtOnce = Math.max(leftAtOnce, count);
+            }
+            verify(leftAtOnce >= 8, "many were on their way at once: " + leftAtOnce);
+            verify(worst <= Theme.office.leaveMs + Theme.office.sweepMs + 120, "a Clawd was still leaving after " + worst + " ms");
+            tryVerify(function () { return leavingNow().length === 0; }, Theme.office.leaveMs + 1500);
+            popup.popupOpen = false;
+        }
+
+        function test_a_subagent_that_comes_back_while_leaving_keeps_no_stale_leave_time() {
+            popup.popupOpen = true;
+            const mk = function (n) {
+                return withAgents(session("back", "back", "working", "read", { activity: "read" }), Array.from({ length: n }, function () { return ["read"]; }));
+            };
+            show([mk(5)]);
+            const office = one("world").parent;
+            show([mk(4)]);
+            compare(leavingNow().length, 1, "one is on its way out");
+            compare(Object.keys(office.leaveTimes).length, 1);
+            show([mk(5)]);                                         // the same agent is back
+            compare(leavingNow().length, 0, "it stays");
+            compare(Object.keys(office.leaveTimes).length, 0, "its leave time is gone with it");
+            popup.popupOpen = false;
+        }
+
         function test_at_most_twelve_clawds_are_leaving_at_once() {
             popup.popupOpen = true;
             const mk = function (n) {

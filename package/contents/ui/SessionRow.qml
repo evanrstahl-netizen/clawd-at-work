@@ -301,6 +301,7 @@ Item {
             onClicked: row.codeClicked()
         }
         ActionButton {
+            objectName: "rowFolderButton"
             text: "Open folder"
             onClicked: row.folderClicked()
         }

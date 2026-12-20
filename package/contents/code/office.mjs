@@ -42,6 +42,21 @@ const SPAN = 40; // steps sideways each way
 const MAX_ROWS = 8; // extra rows tried
 const BUDGET_LEAD = 200; // spots measured for one lead at most (a lead's row is scanned as far as it ever was)
 const BUDGET_SUB = 160; // and for one subagent
+const RETRY_BUDGET = 1280; // spots measured in all for the retries of subagents that ask (at another zone, or after an eviction), per call
+export { BUDGET_LEAD, BUDGET_SUB, RETRY_BUDGET };
+
+// How the last place() call spent its work (for the tests: the bounds are documented above): spots measured in all (`spots`), the
+// most for one lead (`maxLead`) and for one subagent (`maxSub`, a retry counted as its own), and the retries (`retries`).
+let measured = 0;
+const stats = { spots: 0, maxLead: 0, maxSub: 0, retries: 0 };
+export function placeStats() {
+  return { spots: stats.spots, maxLead: stats.maxLead, maxSub: stats.maxSub, retries: stats.retries };
+}
+
+// The strip below a sprite that is part of its click box, and the height of the tag in it, in the scene's units at the zoom of the
+// call (Office.qml draws the tag at its own size, so at a zoom below 1 it is taller in scene units): 16 and 14 at zoom 1.
+let strip = TAG_STRIP;
+let tagH = TAG_HEIGHT;
 
 // What is placed so far, as flat lists (module-level scratch: a call allocates nothing per candidate spot)
 let nBoxes = 0;
@@ -118,11 +133,11 @@ function coveredArea(x0, y0, x1, y1, m) {
 function seen(left, top, w, h, needSprite, needBox) {
   const x1 = left + w;
   const y1 = top + h;
-  const yb = y1 + TAG_STRIP;
+  const yb = y1 + strip;
   let m = 0;
   for (let i = 0; i < nBoxes; i++) if (BX0[i] < x1 && BX1[i] > left && BY0[i] < yb && BY1[i] > top) HITS[m++] = i;
   if (m === 0) return true;
-  const boxArea = w * (h + TAG_STRIP);
+  const boxArea = w * (h + strip);
   // one box that covers more than two thirds of it settles it without the union
   for (let k = 0; k < m; k++) {
     const i = HITS[k];
@@ -138,7 +153,8 @@ function seen(left, top, w, h, needSprite, needBox) {
 }
 
 // The widest a figure's tag can be, by what Office.qml caps it at and by the length of its label.
-function tagWidth(f, px, chipOnly) {
+function tagWidth(f, px, chipOnly, zoom) {
+  if (zoom < 1) return TAG_CHIP_ONLY / zoom; // every tag is its chip alone, drawn at its own size
   if (f.kind === 'sub' && chipOnly) return TAG_CHIP_ONLY;
   const cap = f.kind === 'lead' ? TAG_LEAD_MAX : TAG_SUB_MAX;
   return Math.min(cap, Math.ceil(TAG_TEXT_X + CHAR_WIDTH * String(f.label).length + TAG_PAD_RIGHT));
@@ -160,7 +176,7 @@ function tagClear(left, top, px, width, labels) {
   const x0 = left + Math.round((w - width) / 2);
   const y0 = top + SPRITE_HEIGHT * px + TAG_GAP;
   const x1 = x0 + width;
-  const y1 = y0 + TAG_HEIGHT;
+  const y1 = y0 + tagH;
   for (let i = 0; i < nTags; i++) if (TX0[i] < x1 + 2 && TX1[i] > x0 - 2 && TY0[i] < y1 + 2 && TY1[i] > y0 - 2) return false;
   for (let i = 0; i < labels.length; i++) {
     const l = labels[i];
@@ -176,7 +192,7 @@ function findSpot(slot, top, px, maxLeft, avoidTags, labels, tagW, style, grow, 
   const w = SPRITE_WIDTH * px;
   const h = SPRITE_HEIGHT * px;
   const needSprite = w * h * VISIBLE_SHARE;
-  const needBox = w * (h + TAG_STRIP) * VISIBLE_SHARE;
+  const needBox = w * (h + strip) * VISIBLE_SHARE;
   const rowShift = grow * (h / 2); // toward the free band between the rows
   const inward = slot * 2 > maxLeft ? -1 : 1; // toward the middle of the scene
   let left = 0;
@@ -185,7 +201,7 @@ function findSpot(slot, top, px, maxLeft, avoidTags, labels, tagW, style, grow, 
   let secondTop = 0;
   for (let r = 0; r <= MAX_ROWS; r++) {
     const y = top + r * rowShift;
-    if (y < 0 || y + h + TAG_STRIP > style.height) break; // the name tag must stay in the scene too
+    if (y < 0 || y + h + strip > style.height) break; // the name tag must stay in the scene too
     if (r > 0 && (y + FEET_ROW * px < band.min || y + FEET_ROW * px > band.max)) break; // stays on its floor
     for (let d = 0; d <= 2 * SPAN; d++) {
       // 0, +1, +2 ... toward the middle, then the other way: slot, slot + inward 4, ..., slot - inward 4, ...
@@ -193,7 +209,9 @@ function findSpot(slot, top, px, maxLeft, avoidTags, labels, tagW, style, grow, 
       if (d > SPAN) left = slot - inward * step * SCAN_STEP;
       else left = slot + inward * step * SCAN_STEP;
       if (left < 0 || left > maxLeft) continue;
-      if (budget-- <= 0) return second ? { left: secondLeft, top: secondTop } : null;
+      if (budget <= 0) return second ? { left: secondLeft, top: secondTop } : null;
+      budget--;
+      measured++;
       if (!seen(left, y, w, h, needSprite, needBox)) continue;
       if (!avoidTags || tagClear(left, y, px, tagW, labels)) return { left: left, top: y };
       if (!second) {
@@ -230,19 +248,34 @@ function zoneOf(style, station, kind) {
   return { zone: z[name][kind], name: name + ':' + kind };
 }
 
-// figures: the list from figures.mjs's figuresOf(); style: a style of styles.mjs or its id. Returns
+// figures: the list from figures.mjs's figuresOf(); style: a style of styles.mjs or its id. `options.zoom` (1, 0.75 or 0.5; default 1) is
+// the zoom Office.qml draws the scene at: the click box is the sprite plus the strip of its tag, and the tag is drawn at its own size,
+// so at a zoom below 1 the strip is `TAG_GAP + TAG_HEIGHT / zoom` scene units tall (and every tag is its chip alone); the guarantee
+// below is measured on that box. Returns
 //   { figures, overflow, overflowLeads, overflowSubs, chipOnly }
 // `figures` has one entry per figure drawn, the first on top (it gets the highest z): the leads in the order given, then the
-// subagents whose session asks for a permission first, then the other subagents in the order given. Each is
+// subagents whose session asks for a permission, then the other subagents in the order given (a subagent that asks and was made
+// room for only after the rest, see below, stands last, underneath). Each is
 //   { key, kind, sid, agentId, station, pose, scarf, label, project, letter, accent, left, top, px, z, tagMode, tagMax }
 // where left and top are the sprite's corner in the scene, `tagMode` is 'full' (the tag says the label) or 'chip' (the tag is
 // the chip alone: a subagent's tag in a crowded scene) and `tagMax` is how wide its tag may be so that it touches no tag beside it.
 // `overflow` is how many figures are not drawn (`overflowLeads` of them leads, `overflowSubs` subagents): the style draws at most
 // `maxFigures`, and a figure that has no spot where a third of it stays uncovered is left out. Leads are placed first, so they are
-// left out only when the leads alone fill the room; a subagent whose session asks for a permission is left out last.
+// left out only when the leads alone fill the room.
+//
+// A figure that needs the user (a lead at the door, a subagent that asks) is drawn in preference to any that does not. A subagent
+// that asks is first tried at the door; when the door has no spot it is tried at the zone of its own activity (`workAt`), keeping
+// its waiting pose; and when that has none either, the subagent placed last that does not ask (never a lead) is taken out, one
+// after another, until the asking one finds the spot that left, or no other is left. The retries and the evictions together measure
+// at most RETRY_BUDGET spots in a call; past that an asking subagent that has no spot is counted, as any other would be.
 export function place(figures, style, options) {
   const st = typeof style === 'string' || style === undefined || style === null ? styleOf(style) : style;
   const threshold = options && isFinite(Number(options.crowdThreshold)) ? Number(options.crowdThreshold) : officeTheme.crowdThreshold;
+  const zoomOption = options ? Number(options.zoom) : 1;
+  const zoom = zoomOption > 0 && zoomOption < 1 ? zoomOption : 1;
+  const chips = zoom < 1;
+  strip = TAG_GAP + TAG_HEIGHT / zoom;
+  tagH = TAG_HEIGHT / zoom;
   const list = figures || [];
   const leads = [];
   const asking = [];
@@ -262,12 +295,21 @@ export function place(figures, style, options) {
   const labels = labelRects(st);
   nBoxes = 0;
   nTags = 0;
+  measured = 0;
+  stats.maxLead = 0;
+  stats.maxSub = 0;
+  stats.retries = 0;
   const out = [];
   const centres = [];
+  const outAt = []; // the station each figure's zone was found by (for an eviction's retry at its zone)
+  const outAsks = []; // whether it is a subagent that asks
   let refusedLeads = 0;
-  for (let i = 0; i < candidates.length; i++) {
-    const f = candidates[i];
-    const at = zoneOf(st, f.station, f.kind);
+  let retryLeft = RETRY_BUDGET;
+  const refusedAsking = [];
+
+  // Looks for a spot for `f` in the zone `station` has for its kind (using up a place of it); returns the record to commit, or null.
+  function attempt(f, station, budget) {
+    const at = zoneOf(st, station, f.kind);
     const z = at.zone;
     const n = used[at.name] || 0;
     used[at.name] = n + 1;
@@ -275,36 +317,92 @@ export function place(figures, style, options) {
     const w = SPRITE_WIDTH * slot.px;
     const maxLeft = Math.max(0, st.width - w);
     const left0 = Math.max(0, Math.min(slot.cx - w / 2, maxLeft));
-    const tagW = tagWidth(f, slot.px, chipOnly);
+    const tagW = tagWidth(f, slot.px, chipOnly, zoom);
+    const before = measured;
     const spot = findSpot(left0, slot.feet - FEET_ROW * slot.px, slot.px, maxLeft, f.kind === 'sub', labels, tagW, st, z.grow,
-                          st.bands[bandIndex(st, slot.feet)], f.kind === 'lead' ? BUDGET_LEAD : BUDGET_SUB);
-    if (spot === null) {
-      if (f.kind === 'lead') refusedLeads++;
-      continue;
-    }
-    // The click box, not just the sprite: the name tag strip below it takes clicks too.
+                          st.bands[bandIndex(st, slot.feet)], budget);
+    const spent = measured - before;
+    if (f.kind === 'lead') stats.maxLead = Math.max(stats.maxLead, spent);
+    else stats.maxSub = Math.max(stats.maxSub, spent);
+    return spot === null ? { spent: spent, zone: at.name } : { spent: spent, zone: at.name, f: f, station: station, spot: spot, px: slot.px, w: w, tagW: tagW };
+  }
+  // The click box, not just the sprite: the name tag strip below it takes clicks too.
+  function commit(r, asks) {
+    const f = r.f;
+    const spot = r.spot;
     BX0[nBoxes] = spot.left;
     BY0[nBoxes] = spot.top;
-    BX1[nBoxes] = spot.left + w;
-    BY1[nBoxes] = spot.top + SPRITE_HEIGHT * slot.px + TAG_STRIP;
+    BX1[nBoxes] = spot.left + r.w;
+    BY1[nBoxes] = spot.top + SPRITE_HEIGHT * r.px + strip;
     nBoxes++;
-    const tx0 = spot.left + Math.round((w - tagW) / 2);
+    const tx0 = spot.left + Math.round((r.w - r.tagW) / 2);
     TX0[nTags] = tx0;
-    TX1[nTags] = tx0 + tagW;
-    TY0[nTags] = spot.top + SPRITE_HEIGHT * slot.px + TAG_GAP;
-    TY1[nTags] = TY0[nTags] + TAG_HEIGHT;
+    TX1[nTags] = tx0 + r.tagW;
+    TY0[nTags] = spot.top + SPRITE_HEIGHT * r.px + TAG_GAP;
+    TY1[nTags] = TY0[nTags] + tagH;
     nTags++;
-    centres.push(spot.left + w / 2);
+    centres.push(spot.left + r.w / 2);
+    outAt.push(r.station);
+    outAsks.push(asks);
     out.push({
       key: f.key, kind: f.kind, sid: f.sid, agentId: f.agentId, station: f.station, pose: f.pose, scarf: f.scarf, label: f.label,
       project: f.project, letter: f.letter, accent: f.accent,
-      left: spot.left, top: spot.top, px: slot.px, z: 0, tagMode: f.kind === 'sub' && chipOnly ? 'chip' : 'full', tagMax: 0, natural: tagW,
+      left: spot.left, top: spot.top, px: r.px, z: 0, tagMode: (f.kind === 'sub' && chipOnly) || chips ? 'chip' : 'full', tagMax: 0, natural: r.tagW,
     });
   }
+
+  const retryFull = {}; // zones where a retry found no spot: the next one for that zone is not tried
+  for (let i = 0; i < candidates.length; i++) {
+    const f = candidates[i];
+    const asks = f.kind === 'sub' && f.station === 'waiting';
+    let r = attempt(f, f.station, f.kind === 'lead' ? BUDGET_LEAD : BUDGET_SUB);
+    if (r.f === undefined && asks && f.workAt && f.workAt !== 'waiting' && retryLeft > 0 && !retryFull[f.workAt]) {
+      // the door has no spot: the zone of its own activity, as the figure that asks
+      stats.retries++;
+      const second = attempt(f, f.workAt, Math.min(BUDGET_SUB, retryLeft));
+      retryLeft -= second.spent;
+      if (second.f === undefined) retryFull[f.workAt] = true;
+      r = second;
+    }
+    if (r.f === undefined) {
+      if (f.kind === 'lead') refusedLeads++;
+      else if (asks) refusedAsking.push(f);
+      continue;
+    }
+    commit(r, asks);
+  }
+  // A subagent that asks has no spot, and others that do not ask are drawn: they give way, the last placed first. (Taking one out
+  // frees room and covers nothing that stands after it, so the others keep what they were measured with.)
+  for (let q = 0; q < refusedAsking.length; q++) {
+    const f = refusedAsking[q];
+    while (retryLeft > 0) {
+      let last = out.length - 1;
+      while (last >= 0 && (out[last].kind === 'lead' || outAsks[last])) last--;
+      if (last < 0) break; // only leads and subagents that ask are drawn: there is nothing to give way
+      const at = outAt[last];
+      for (const arr of [BX0, BY0, BX1, BY1, TX0, TY0, TX1, TY1]) arr.splice(last, 1);
+      nBoxes--;
+      nTags--;
+      out.splice(last, 1);
+      centres.splice(last, 1);
+      outAt.splice(last, 1);
+      outAsks.splice(last, 1);
+      const freed = zoneOf(st, at, 'sub').name;
+      used[freed] = Math.max(0, (used[freed] || 0) - 1);
+      stats.retries++;
+      const r = attempt(f, at, Math.min(BUDGET_SUB, retryLeft));
+      retryLeft -= r.spent;
+      if (r.f !== undefined) {
+        commit(r, true);
+        break;
+      }
+    }
+  }
+  stats.spots = measured;
   // z: the first on top. The tag room: how wide each tag may be so that no two tags beside each other touch (2 px apart at least). A
   // subagent's tag is at most as wide as its label needs (digits are narrower than the estimate), a lead's at most 98 px; two tags on
   // one line whose widest would touch give way: two subagents or two leads each to the distance between their middles less 2 px, and
-  // a lead to what a subagent's tag leaves it.
+  // a lead to what a subagent's tag leaves it. (Below zoom 1 every tag is a chip, which cannot give way.)
   const n = out.length;
   const room = [];
   for (let i = 0; i < n; i++) {
@@ -312,7 +410,7 @@ export function place(figures, style, options) {
     f.z = n - i;
     room.push(f.tagMode === 'chip' ? TAG_CHIP_ONLY : f.kind === 'lead' ? TAG_LEAD_MAX : Math.min(TAG_SUB_MAX, f.natural));
   }
-  for (let mixed = 0; mixed < 2; mixed++) { // first the pairs of one kind, then a lead beside a subagent
+  for (let mixed = 0; mixed < (chips ? 0 : 2); mixed++) { // first the pairs of one kind, then a lead beside a subagent
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const a = out[i];

@@ -103,6 +103,8 @@ export const office = {
   crowdThreshold: 14,   // above this many figures in the scene a subagent's tag is its chip alone (the name is in its tooltip)
   walkMs: 1400,         // a Clawd's walk from one place to another
   rideMs: 600,          // the ride in the lift, between two floors (a walk across floors is a walk to the lift, the ride and a walk out: walkMs and rideMs in all)
+  maxLeaving: 12,       // how many subagents may be walking out at once; past that the one that has been at it longest goes at once
+  sweepMs: 250,         // how often the rows that have had their leaveMs are taken out (a timer that runs only while one is leaving)
   leaveMs: 2300,        // how long a finished subagent is given to reach the door (even from the loft: walkMs and rideMs and a little more) before it is taken out of the scene
   agentLines: 8,        // how many agent lines an opened session row shows before it says "and N more"
   agentLine: 22,        // the height of one agent line

@@ -11,6 +11,7 @@
 import { accents, colors } from './theme.mjs';
 
 export const MAX_AGENTS = 64;
+export const MAX_SESSIONS = 40;   // sessions the office considers, the first of the list (it is in order of urgency): the work per poll is bounded
 export const MAX_ID = 64;
 export const MAX_TYPE = 24;
 export const MAX_DETAIL = 80;
@@ -211,8 +212,16 @@ export function agentPose(station) {
   return station === 'waiting' ? 'waiting' : station === 'meeting' ? 'ready' : 'working';
 }
 
+// The sessions the office draws from: the first MAX_SESSIONS of the list, whatever its length (each has at most MAX_AGENTS agents
+// through normalizeAgents), so the cost of a poll does not grow with the input. [] for anything that is not a list.
+export function capSessions(list) {
+  if (!Array.isArray(list)) return [];
+  return list.length > MAX_SESSIONS ? list.slice(0, MAX_SESSIONS) : list;
+}
+
 // The figures of a poll, leads first (in the list's order, most urgent first) then the subagents of each session in turn.
-// A figure: { key, kind: 'lead' | 'sub', sid, agentId, station, pose, scarf, label, project, letter, accent }.
+// A figure: { key, kind: 'lead' | 'sub', sid, agentId, station, pose, scarf, label, project, letter, accent }; a subagent that asks
+// (station 'waiting') also has `workAt`, the station of its own activity (where office.mjs puts it when the door has no room).
 // `label` is what the tag says: a lead's project cut to SHORT_LENGTH characters, a subagent's `a1`.
 export function figuresOf(sessions, book) {
   const list = sessions || [];
@@ -232,10 +241,12 @@ export function figuresOf(sessions, book) {
     for (let k = 0; k < agents.length; k++) {
       const a = agents[k];
       const at = agentStation(a);
-      subs.push({
+      const fig = {
         key: agentKey(s.session_id, a.id), kind: 'sub', sid: s.session_id, agentId: a.id, station: at, pose: agentPose(at),
         scarf: scarf, label: a.tag, project: project, letter: c.letter, accent: c.accent,
-      });
+      };
+      if (at === 'waiting') fig.workAt = ACTIVITY_STATION[a.activity];
+      subs.push(fig);
     }
   }
   return leads.concat(subs);

@@ -100,6 +100,8 @@ Item {
     }
     // another style: every figure is placed anew where it belongs, with no walk
     onStyleChanged: replace()
+    // another zoom: the click box of a Clawd is taller in scene units (its tag keeps its size), so the places are found again
+    onZoomChanged: replace()
     // the popup closed (or quiet mode came on) while a subagent was on its way out: it is gone now
     onRunningChanged: {
         if (!running) dropLeaving(true);
@@ -117,7 +119,7 @@ Item {
     Timer {
         id: sweep
         objectName: "leaveSweep"
-        interval: 250
+        interval: Theme.office.sweepMs
         repeat: true
         running: office.leavingCount > 0 && office.running
         onTriggered: office.dropLeaving(false)
@@ -138,7 +140,7 @@ Item {
     }
 
     // How many rows are walking out at most; beyond that the one that has been at it longest goes at once.
-    readonly property int maxLeaving: 12
+    readonly property int maxLeaving: Theme.office.maxLeaving
     property int leavingCount: 0
 
     // when each row that is walking out started to (figure key -> ms since the epoch; kept here, not in the model: it is too big a number
@@ -213,26 +215,29 @@ Item {
     }
 
     function syncSessions() {
-        book = Figures.track(book, sessions);       // the letters and numbers are kept whether or not there is anything to place
+        // only the first Figures.MAX_SESSIONS sessions are considered (the list is in order of urgency): the work of a poll is bounded
+        const considered = Figures.capSessions(sessions);
+        book = Figures.track(book, considered);     // the letters and numbers are kept whether or not there is anything to place
         if (!(popupOpen || placeClosed)) {          // (not `placing`: a handler of popupOpen runs before that binding has changed)
             stale = true;                           // nothing is placed while the popup is closed: it is placed once when it opens
             return;
         }
         const map = {};
-        for (let i = 0; i < sessions.length; i++) map[sessions[i].session_id] = sessions[i];
+        for (let i = 0; i < considered.length; i++) map[considered[i].session_id] = considered[i];
         byId = map;
-        const agentMaps = office.agentMaps(sessions);
+        const agentMaps = office.agentMaps(considered);
         agentsByKey = agentMaps.byKey;
         agentLists = agentMaps.bySession;
-        const input = placementInput(sessions);
+        const input = placementInput(considered) + "zoom " + zoom;
         stale = false;
         if (input === inputKey) return;         // only ages and details moved: nothing to place again
         inputKey = input;
 
-        const result = OfficeLogic.place(Figures.figuresOf(sessions, book), style);
+        const result = OfficeLogic.place(Figures.figuresOf(considered, book), style, { zoom: zoom });
         const placed = result.figures;
-        overflow = result.overflow;
-        overflowLeads = result.overflowLeads;
+        const beyond = sessions.length - considered.length;   // sessions past the cap are counted too: the list has them
+        overflow = result.overflow + beyond;
+        overflowLeads = result.overflowLeads + beyond;
         const key = JSON.stringify(placed);
         if (key === placementKey) return;
         placementKey = key;
@@ -252,8 +257,13 @@ Item {
                     break;
                 }
             }
-            if (at < 0) clawdModel.append(row);
-            else clawdModel.set(at, row);
+            if (at < 0) {
+                clawdModel.append(row);
+            } else {
+                // a subagent that comes back to its row while it was on its way out stays: its leave time is no longer due
+                if (clawdModel.get(at).leaving) delete leaveTimes[p.key];
+                clawdModel.set(at, row);
+            }
         }
         for (let j = clawdModel.count - 1; j >= 0; j--) {
             const row = clawdModel.get(j);

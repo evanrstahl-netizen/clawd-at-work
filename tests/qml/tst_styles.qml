@@ -578,6 +578,24 @@ Item {
             compare(named("stationLabel").length, one("office").style.labels.length);
         }
 
+        function test_below_zoom_1_every_click_box_stays_inside_the_scene_with_its_whole_tag_strip() {
+            popup.availableWidth = 1366;
+            popup.availableHeight = 724;
+            for (const id of root.styleIds) {
+                config.officeStyle = id;
+                show(root.stressScene.concat([session("e1", "oops", "error", "error"), session("e2", "bad", "error", "error")]));
+                wait(80);
+                verify(popup.zoom < 1, id + ": a zoom below 1");
+                const world = one("world");
+                const clawds = named("clawd");
+                verify(clawds.length > 10, id + ": there are Clawds");
+                clawds.forEach(function (c) {
+                    verify(c.y >= 0 && c.y + c.height <= world.height + 0.01,
+                           id + " at zoom " + popup.zoom + ": " + c.key + " spans " + c.y + " to " + (c.y + c.height) + " in a scene " + world.height + " tall");
+                });
+            }
+        }
+
         function test_the_keyboard_focus_goes_back_to_the_style_button_when_its_menu_closes() {
             const button = one("styleButton");
             popup.toggleStyleMenu();
@@ -596,6 +614,31 @@ Item {
             popup.toggleStyleMenu();
             mouseClick(one("styleMenu"), 3, 3);
             tryCompare(button, "activeFocus", true, 2000);
+        }
+
+        // an opened row scrolls into view with its buttons: in compact mode the list is short and a row far down opened below it
+        function test_an_opened_row_scrolls_into_view_with_its_buttons_in_compact_mode() {
+            popup.availableWidth = 1366;
+            popup.availableHeight = 768 - 44;
+            for (const id of root.styleIds) {
+                config.officeStyle = id;
+                show(root.stressScene);
+                wait(60);
+                const list = one("sessionList");
+                verify(popup.compact, id + ": compact at 1366x768");
+                for (const sid of ["m1", "m6"]) {                  // the first row and the lowest
+                    show(root.stressScene, sid);
+                    wait(250);
+                    const rows = collect(list, function (it) { return it.sid === sid && it.objectName === ""; });
+                    verify(rows.length > 0, id + ": the row of " + sid + " exists");
+                    const buttons = collect(rows[0], function (it) { return it.objectName === "rowFolderButton"; });
+                    compare(buttons.length, 1, id + ": the folder button of " + sid);
+                    const p = buttons[0].mapToItem(list, 0, 0);
+                    verify(p.y >= -0.5 && p.y + buttons[0].height <= list.height + 0.5,
+                           id + " " + sid + ": the buttons are at " + p.y + " to " + (p.y + buttons[0].height) + " in a list " + list.height + " tall");
+                }
+                show(root.stressScene, "");
+            }
         }
 
         function test_without_services_there_is_nothing_to_fold() {

@@ -113,6 +113,27 @@ Item {
         selectedId = (selectedId === sid) ? "" : sid;
     }
 
+    // An opened row scrolls into view with its buttons: in compact mode the list is short, and a row far down would open below it.
+    function revealSelected() {
+        if (selectedId === "" || !backend) return;
+        const rows = backend.sessions || [];
+        for (let i = 0; i < rows.length; i++) {
+            if (rows[i].session_id === selectedId) {
+                // a row that is taller than the list shows its end (the buttons are what is wanted); one that fits, all of it. The view
+                // is moved only when it has to be: positionViewAtIndex stops the flick animation each time, even with nothing to move.
+                const item = list.itemAtIndex(i);
+                if (!item) return;
+                let y = list.contentY;
+                if (item.height > list.height || item.y + item.height > y + list.height) y = item.y + item.height - list.height;
+                else if (item.y < y) y = item.y;
+                y = Math.max(0, Math.min(y, list.contentHeight - list.height));
+                if (y !== list.contentY) list.contentY = y;
+                return;
+            }
+        }
+    }
+    onSelectedIdChanged: Qt.callLater(revealSelected)
+
     function toggleMenu() {
         if (menuOpen) {
             menuOpen = false;
@@ -340,6 +361,8 @@ Item {
             clip: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
+            // (the row opens a moment after it is selected, and its height grows then)
+            onContentHeightChanged: if (popup.selectedId !== "") Qt.callLater(popup.revealSelected)
 
             QQC2.ScrollBar.vertical: QQC2.ScrollBar {
                 policy: list.contentHeight > list.height ? QQC2.ScrollBar.AlwaysOn : QQC2.ScrollBar.AlwaysOff
