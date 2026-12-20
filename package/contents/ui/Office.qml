@@ -248,7 +248,7 @@ Item {
             required property int zi
 
             readonly property var info: office.byId[sid] || null
-            readonly property string detail: info ? String(info.detail || "") : ""
+            readonly property string detail: info ? Format.detailLine(info) : ""
             readonly property bool selected: office.selectedId === sid
             readonly property int spriteW: 24 * spx
             readonly property int spriteH: 16 * spx

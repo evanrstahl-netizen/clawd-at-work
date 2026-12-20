@@ -112,7 +112,7 @@ class WidgetQmlTests(unittest.TestCase):
             (tmp / "run").mkdir(mode=0o700)
             r = subprocess.run(
                 [QMLTESTRUNNER, "-input", str(tst)],
-                env=env, capture_output=True, text=True, timeout=240,
+                env=env, capture_output=True, text=True, errors="replace", timeout=240,
             )
             output = r.stdout + r.stderr
             self.assertEqual(r.returncode, 0, output[-6000:])

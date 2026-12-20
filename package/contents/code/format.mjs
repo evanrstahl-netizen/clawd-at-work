@@ -68,6 +68,32 @@ export function formatAge(seconds) {
   return Math.floor(s / 86400) + ' d';
 }
 
+// What `clawd-status sessions` adds when it corrects or marks the hook's picture of a session (see docs/INTERNALS.md):
+// `state_source: "inferred"` (with `inferred`: approved or interrupted) when the state shown is not the hook's, and
+// `stale: true` with `stale_s` when the hook has said nothing for a long time. The note is the short plain text the row and
+// the Clawd's tooltip put in front of the detail; '' when the state is the hook's own and current.
+export function stateNote(session) {
+  if (!session || typeof session !== 'object') return '';
+  if (session.state_source === 'inferred') {
+    if (session.inferred === 'approved') return 'inferred: approved';
+    if (session.inferred === 'interrupted') return 'inferred: interrupted';
+    return 'inferred';
+  }
+  if (session.stale === true) {
+    const s = Number(session.stale_s);
+    return s > 0 ? 'no activity for ' + formatAge(s) : 'no activity for a while';
+  }
+  return '';
+}
+
+// The detail line of a session as the row and the tooltip show it: the note, then the hook's detail.
+export function detailLine(session) {
+  const detail = session && session.detail !== undefined && session.detail !== null ? String(session.detail) : '';
+  const note = stateNote(session);
+  if (!note) return detail;
+  return detail ? note + ' · ' + detail : note;
+}
+
 // An account's colour as the rows draw it: `#rrggbb` as it is (it comes from accounts.json by way of the hook, so it can be
 // anything), else the grey of an account that is not configured.
 export function accountColor(value) {

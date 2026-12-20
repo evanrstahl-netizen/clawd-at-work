@@ -754,6 +754,50 @@ Item {
             tryVerify(function () { return !tip.visible; }, 5000);
         }
 
+        // ---- a state clawd-status corrected, or marked as quiet, says so (docs/INTERNALS.md, "what the process tree adds") ----
+
+        function test_a_corrected_or_quiet_session_says_so_in_its_row_and_its_tooltip() {
+            setSessions([
+                session("a", { state: "working", station: "bash", rank: 3, detail: "Running Bash: git push", state_source: "inferred",
+                               hook_state: "waiting", inferred: "approved" }),
+                session("b", { state: "idle", station: "idle", rank: 0, activity: "none", detail: "Bash · sleep 40",
+                               state_source: "inferred", hook_state: "working", inferred: "interrupted" }),
+                session("c", { detail: "Thinking", stale: true, stale_s: 900 }),
+                session("d", { detail: "Read · a.py" }),
+            ]);
+            tryVerify(function () { return be.sessionModel.count === 4; }, 5000);
+            const rows = collectNamed(popup, "rowDetail");
+            compare(rows.length, 4);
+            compare(rows[0].text, "inferred: approved · Running Bash: git push");
+            compare(rows[1].text, "inferred: interrupted · Bash · sleep 40");
+            compare(rows[2].text, "no activity for 15 m · Thinking");
+            compare(rows[3].text, "Read · a.py");
+            // a note dims the line (the shared muted colour); the others keep the secondary one
+            const muted = Qt.color("#a1a9b1"), secondary = Qt.color("#c8ced4");
+            for (let i = 0; i < 3; i++) compare(rows[i].color, muted, "row " + i);
+            compare(rows[3].color, secondary);
+            for (let i = 0; i < 4; i++) compare(rows[i].textFormat, Text.PlainText);
+            // the model keeps the note out of the state itself: the row's state is the corrected one
+            compare(be.sessionModel.get(0).sstate, "working");
+            compare(be.sessionModel.get(1).sstate, "idle");
+            compare(be.sessionModel.get(2).sstate, "working");
+            // and the Clawd's tooltip has the same words
+            const tips = collectNamed(popup, "clawdHit").map(tooltipOf);
+            const texts = tips.map(function (x) { return x ? x.text : ""; });
+            verify(texts.indexOf("inferred: approved · Running Bash: git push") >= 0, "tooltips: " + JSON.stringify(texts));
+            verify(texts.indexOf("no activity for 15 m · Thinking") >= 0, "tooltips: " + JSON.stringify(texts));
+            verify(texts.indexOf("Read · a.py") >= 0, "tooltips: " + JSON.stringify(texts));
+        }
+
+        function test_a_note_goes_away_with_the_next_poll() {
+            setSessions([session("a", { detail: "Thinking", stale: true, stale_s: 900 })]);
+            tryVerify(function () { return be.sessionModel.count === 1; }, 5000);
+            compare(child("rowDetail").text, "no activity for 15 m · Thinking");
+            setSessions([session("a", { detail: "Bash · ls" })]);
+            tryVerify(function () { return child("rowDetail").text === "Bash · ls"; }, 5000);
+            compare(child("rowDetail").color, Qt.color("#c8ced4"));
+        }
+
         function test_every_text_in_the_popup_is_plain_text() {
             setSessions([session("a", { detail: markup }), session("b", { state: "waiting", station: "waiting", detail: "Wants to run Bash: <b>x</b>" })]);
             tryVerify(function () { return be.sessionModel.count === 2; }, 5000);
