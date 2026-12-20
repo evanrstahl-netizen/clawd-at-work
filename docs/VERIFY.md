@@ -10,7 +10,7 @@ services. Everything that needs a real Plasma desktop is listed at the end, unde
 python3 -m unittest discover tests     # the scripts in bin/, the installer, and the widget's QML (see below)
 node --test tests/                     # the widget's pure logic
 tests/bench_hook.sh                    # median run time of the hook; it must stay under 20 ms
-tests/bench_status.sh                  # median run time of `clawd-status sessions`
+tests/bench_status.sh                  # median run time of `clawd-status sessions`: steady state, and with three sessions corrected
 /usr/lib/qt6/bin/qmllint package/contents/ui/*.qml     # the Qt 6 linter; plain `qmllint` may be Qt 5
 ```
 
@@ -29,15 +29,29 @@ scripts the tests write into the temporary folder.
 | Suite | What it checks |
 |---|---|
 | `tests/test_hook.py`, `tests/test_hook_notify.py` | `bin/clawd-hook`: every hook event (payload shapes in `tests/fixtures/`) to the session file, the state machine (subagents, open prompts, a Stop that waits for subagents), the account lookup, awkward input (bad JSON, odd ids, huge payloads, two hooks running at once), and the notifications: when one is sent, the rate limit, the text, that the hook never waits for it |
-| `tests/test_status.py` | `bin/clawd-status`: sort order and stations of sessions, the 10-minute `idle` rule, pruning of dead sessions and stale lock files, what `sessions` starts (only `jq` in the steady state), and `services`: the entries of `services.json` in order (invalid, repeated and ninth entries ignored), which units run, busy counts for every kind of output (an integer, garbage, a failing or hanging command), status lines (extra lines, control characters, HTML, 500 characters), labels and start reasons, the status cache (hit, expiry, a changed command, a failed run, damaged files, the cap, the busy count never cached), a service with only a url and a status command, that the commands of all the services run at the same time and are cut off, the GPU reading, and a missing or broken file |
+| `tests/test_status.py` | `bin/clawd-status`: sort order and stations of sessions, the 10-minute `idle` rule, pruning of dead sessions and stale lock files, what `sessions` starts (only `jq` in the steady state), the process-tree overlay (below), and `services`: the entries of `services.json` in order (invalid, repeated and ninth entries ignored), which units run, busy counts for every kind of output (an integer, garbage, a failing or hanging command), status lines (extra lines, control characters, HTML, 500 characters), labels and start reasons, the status cache (hit, expiry, a changed command, a failed run, damaged files, the cap, the busy count never cached), a service with only a url and a status command, that the commands of all the services run at the same time and are cut off, the GPU reading, and a missing or broken file |
 | `tests/test_actions.py` | `bin/clawd-go` (the D-Bus calls, the KWin script it writes, every refusal) and `bin/clawd-service` (open, start and stop of the services of `services.json` with their exit codes; the confirmation answers `busy <n>`, `busy unknown` and `running <id>`; that only a unit matching the entry's own pattern is stopped; the exact command line Start runs; an unknown, invalid or ninth id; an address from a `url_command` (first line only, fallback to the `url`, every kind of untrusted output); a `services.json` with awkward characters in it, or none at all) |
 | `tests/test_launch.py`, `tests/test_new_session.py` | `bin/clawd-launch` (the exact `systemd-run` arguments, arguments passed through intact, the caller's folder and umask kept, the fallback without `systemd-run`) and `bin/clawd-new-session` (lists only `Claude · ` profiles, opens only a listed one) |
 | `tests/test_settings_merge.py` | `tools/settings_merge.py`, `install.sh` and `uninstall.sh`: the hook is added beside other hooks, nothing else in `settings.json` changes, a second run changes nothing, backups are made, links are kept, and `services.json` and `accounts.json` are written only when absent |
 | `tests/test_widget_qml.py` | Stages a copy of the widget with fake scripts and runs `tests/qml/tst_*.qml` under `qmltestrunner` on the offscreen platform, with the real `Backend.qml` and `Popup.qml` and real clicks (QtTest `mouseClick`): rows follow the data (a poll never rebuilds a row or takes its keyboard focus; with no services there is no section), the buttons run the right commands, an exit 4 shows the confirmation bar and Cancel declines, Escape declines, the bar goes away when its facts no longer hold, a command that never answers is given up on after 150 s, the poll intervals, the GPU line, the New session menu |
 | `tests/qml/tst_layout.qml` (run by the same test) | The popup's layout, measured on what is drawn: no station label overlaps another or a ceiling lamp, at the system font and at each of Noto Sans, DejaVu Sans, Liberation Sans and Cantarell that is installed; no Clawd's name tag covers a label or another tag in the mock scenes; the header's summary is never cut, even with all five states and the GPU line; every button is the same height and shape; session rows and Services rows share their columns; the office's art stays on whole pixels |
-| `tests/format.test.mjs`, `tests/services.test.mjs`, `tests/theme.test.mjs` | The helpers in `format.mjs` (quoting for `/bin/sh`, ages, the header summary, state names and colours) and `services.mjs` (row texts and buttons for every service state, the GPU line, the poll plan, the `clawd-service` command line, what each exit code means, when a question goes stale), and `theme.mjs` (the shared colours and sizes, and the contrast of every text colour on every surface it is drawn on) |
+| `tests/format.test.mjs`, `tests/services.test.mjs`, `tests/theme.test.mjs` | The helpers in `format.mjs` (quoting for `/bin/sh`, ages, the header summary, state names and colours) and `services.mjs` (row texts and buttons for every service state, the GPU line, the poll plan, the `clawd-service` command line, what each exit code means, when a question goes stale), and `theme.mjs` (the shared colours and sizes, and the contrast of every text colour on every surface it is drawn on), and the notes in front of a corrected or stale session's detail line (`stateNote`, `detailLine`) |
 | `tests/office.test.mjs` | `office.mjs`: every station's position, crowds (no two Clawds on one spot, every Clawd inside the scene, at least a third of each Clawd's sprite and of its click box stays uncovered), the minis, the sky for every minute of the day |
 | `tests/sprite.test.mjs` | `sprite.mjs` against the design reference's own sprite code (`docs/reference/Clawd.dc.html`), pose by pose and tick by tick |
+
+The overlay of `clawd-status sessions` (what the process tree adds, see [INTERNALS.md](INTERNALS.md#what-the-process-tree-adds))
+is tested against a fake `/proc` (`CLAWD_PROC_DIR`: `uptime`, and per process `stat`, `cmdline` and `task/<pid>/children`), so
+every rule runs on invented processes and no real process is looked at, except in two tests that read the real `/proc` of the test
+process. They cover: an approved Bash command (the child's start time on each side of the margin, an earlier command, a hook, an
+MCP server, a zombie, a grandchild, another first word, a prefix of it, quotes and line breaks in the command, a command that starts
+with a quote, a prompt for another tool or without a command, a subagent's prompt); an interrupted Bash tool (the 59 and 60 second
+edges, a child of this turn, an older child, an older shell, a dead child, no `turn_started`, a turn or a file from the future,
+subagents, a pending Stop, every other tool); the `stale` marker (the 599, 600, 3599 and 3600 second edges); races (a child that
+exits between two reads, a garbled `stat`, a missing `cmdline`, `children` or `uptime`, a recycled pid, a 200 KB command line);
+that an approval holds for 5 s after the shell was last seen, for that prompt and that process only, and that a damaged
+memory file or an unwritable state folder changes nothing else; that the totals, `most_urgent` and the order follow the corrections; that the session file and its modification time are never
+touched; that sessions with nothing to correct have exactly the old keys; and what each case starts (one `jq` when there is
+nothing to correct, one `stat` for the sessions that have been quiet long enough, a second `jq` only when something is corrected).
 
 `tools/extract_office_svg.py` is not a test, but it validates the office drawing (grid size, the window's sky block, nothing
 else touching the window opening) and writes the same bytes on every run.
@@ -60,6 +74,21 @@ run still exits 0, so the suite fails on any line that names the widget's files,
 - **Subagent events carry an `agent_id`**, the basis of the hook's `waiting_agent`. Headless runs with `claude -p` and a
   logging hook showed that a subagent's `PreToolUse`, `PostToolUse` and `PermissionRequest` carry `agent_id` and
   `agent_type` and the lead's tool events do not. The captured payloads are `tests/fixtures/*_subagent.json`.
+- **The overlay on a real Claude Code (2.1.353), end to end.** `claude -p` runs in a scratch folder, with only a scratch settings file
+  (`--setting-sources project --settings <json>`), this repo's `bin/clawd-hook` and a scratch `CLAWD_STATE_DIR`, so the real state
+  folder, the real settings and the desktop were not involved. A permission prompt cannot be clicked there, so a permission-prompt
+  MCP tool (`--permission-prompt-tool`) answers it after 8 s; Claude Code fires PermissionRequest for it as for a dialog, and runs the
+  approved tool afterwards in the same way. `bin/clawd-status sessions` was polled every 0.25 s beside it:
+  - a Bash command asking permission: `waiting` (the hook's) for the 8 s of the prompt, then, 0.5 s after the approval, `working`
+    with `state_source: inferred` and the detail `Running Bash: ...` for the 14 s the command ran, then the hook's own `working`
+    (its PostToolUse), then the session ended with the process;
+  - a Bash command (`sleep 300`, no prompt) interrupted 4 s in with the SDK's `interrupt` request: `working` from the hook until
+    the hook's last event was 60 s old, then `idle` with `inferred: interrupted`, and the session ended with the process;
+  - a Bash command of 80 s that was not interrupted: `working` from the hook throughout, with no `inferred` and no `stale` at the
+    60 s mark or after.
+  The same runs showed the process tree the rules rest on (INTERNALS): the Bash tool's shell as a direct child, with zsh and with
+  bash (`SHELL=/bin/bash`); the `eval '<command>'` form; nothing started by a Write; hooks as short-lived children; and no event of
+  any kind after an interrupt.
 - **The widget runs inside `plasmawindowed` and polls.** With the package installed under another id in a scratch
   `XDG_DATA_HOME` and run with `QT_QPA_PLATFORM=offscreen`, the first commands started within a fraction of a second, then
   sessions were polled every second and `services --gpu` every 5 seconds while the popup was open.
@@ -118,6 +147,18 @@ would act on a real desktop. Please look at them, and report what you see.
   without it. Not seen in a real panel.
 - **Fonts:** the pictures in `docs/images/` use Noto Sans. Under another font the labels in the office, which are placed by
   hand, may be a little wider or narrower than there.
+- **The overlay in the terminal.** Not driven: a real permission dialog answered with the keyboard, and a real Esc (the interrupt
+  was sent as the SDK's `interrupt` request, and the approval came from a permission-prompt tool). Not seen either: whether
+  Claude Code fires `idle_prompt` about a minute after an Esc, which the hook turns into `done` and would make the `interrupted`
+  rule redundant in that case (the hook ignores `idle_prompt` while a Stop waits for subagents, so those sessions are not helped);
+  fish and other shells as the shell of the Bash tool (zsh and bash were); sessions in VS Code and in the Claude app (the same
+  process tree is assumed); and how often the 10 minute `stale` note appears on a session that is working normally (a long
+  file written in one tool call is silent for as long as it takes). **To look at it again after a Claude Code update:** start a
+  session, ask it to run `sleep 300`, and in another terminal list the children of its process:
+  `for c in $(cat /proc/<pid>/task/<pid>/children); do tr '\0' ' ' < /proc/$c/cmdline | cut -c1-300; echo; done`, where `<pid>` is
+  the `pid` in `~/.local/state/clawd-panel/sessions/<session id>.json`. A child whose command line holds `eval '<your command>'`
+  means the rules still apply; if the command is run some other way, the approved rule finds nothing (the prompt stays shown),
+  and the interrupted rule must be looked at again, since it relies on a running command having *some* child.
 - **Interactive prompts of a subagent.** The `PermissionRequest` capture is from `claude -p`, where a prompt is denied at
   once. The order of events in a real interactive prompt, and whether `idle_prompt` fires while one is open, was not
   captured. The hook does not depend on either.

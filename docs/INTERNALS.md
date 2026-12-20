@@ -6,7 +6,7 @@ use the widget. It is here for when something looks wrong, or when you want to c
 
 Contents: [the hook](#the-hook), [the session file](#the-session-file), [events and states](#events-and-states),
 [subagents and open prompts](#subagents-and-open-prompts), [what clawd-status adds](#what-clawd-status-sessions-adds),
-[Go to session](#go-to-session), [Services](#services), [New session](#new-session),
+[what the process tree adds](#what-the-process-tree-adds), [Go to session](#go-to-session), [Services](#services), [New session](#new-session),
 [Programs the widget starts](#programs-the-widget-starts), [Agent teams](#agent-teams-and-the-meeting-room),
 [The office drawing](#the-office-drawing).
 
@@ -96,7 +96,8 @@ file with no `waiting_agent`, or whose asker is not listed, is cleared by any ev
 What this cannot tell apart: a PermissionRequest names no `tool_use_id`, so if one agent runs two tool calls at once and
 one of them asks, the other's PostToolUse clears the prompt although it is still open. Only events of *other* agents are
 told apart from the asker's. Two prompts open at once are tracked as one, the latest. A prompt you dismiss with Esc fires no
-event, so it stays shown until the next one; an `idle_prompt` does not end a `waiting` state. Whether Claude Code fires
+event, so it stays shown until the next one; an `idle_prompt` does not end a `waiting` state. (A prompt you *approve* fires
+none either; for a Bash command `clawd-status` notices, see [what the process tree adds](#what-the-process-tree-adds).) Whether Claude Code fires
 `idle_prompt` while a prompt is open was not captured, and the hook is built to be right either way.
 
 **Subagents that never stop.** A subagent that ends without a SubagentStop (an interrupted one) would hold the session in
@@ -105,7 +106,8 @@ renews its time with every tool event. If that empties the list, a pending Stop 
 `done` as above, and any other event (a tool, a prompt) simply ends the wait, because the session is evidently working.
 
 The two hours are only checked when the session sends an event. A session that goes quiet right after such a Stop keeps
-showing `working` until its next event; a new prompt clears the wait, but the id stays listed until the two hours are up.
+showing `working` until its next event (after 10 minutes of silence `clawd-status` marks it `stale`, see below); a new
+prompt clears the wait, but the id stays listed until the two hours are up.
 Subagents counted without an `agent_id` have no start time and never expire; a SessionStart (`/clear`, resume) clears them.
 
 ## What clawd-status sessions adds
@@ -116,15 +118,19 @@ Subagents counted without an `agent_id` have no start time and never expire; a S
 {"sessions":[…],"quiet":false,"most_urgent":"waiting","waiting":1}
 ```
 
-Each session is its file plus:
+Each session is its file plus the keys below; the sort order, `most_urgent` and `waiting` are worked out after the process
+tree's corrections (next section).
 
 - `station`: where the office puts it. A working session's `activity`, or `meeting` while `subagents` is above 0;
   otherwise the state (`waiting`, `done`, `error`, `ready`, `idle`).
 - `rank` and the order: `waiting` 5, `error` 4, `working` 3, `done` 2, `ready` 1, `idle` 0; within a rank the session that
   has been in its state longest comes first.
 - `state` becomes `idle` when a session has been `done` for 10 minutes, counted from `since`, the last change of state.
-  The hook does not know this; only `clawd-status` does.
+  The hook does not know this; only `clawd-status` does. (This one is not marked: it is a rule about time, not a guess.)
 - `age_s`: seconds since `since`.
+- When the process tree shows that the hook's picture is wrong, `state` (and with it `activity`, `detail`, `station` and
+  `rank`) is the corrected one and `state_source`, `hook_state` and `inferred` say so; a session that has gone quiet gets
+  `stale` and `stale_s`. See [what the process tree adds](#what-the-process-tree-adds).
 
 Sessions whose process is gone are dropped, and their files are deleted. A file that is not a session (half written, wrong
 shape) is skipped and left alone. `quiet` says whether the quiet file exists.
@@ -132,6 +138,127 @@ shape) is skipped and left alone. `quiet` says whether the quiet file exists.
 `bin/clawd-status services [--gpu]` prints one line with the keys `services` (a list, one entry per service of
 `services.json`) and `gpu` (see [Services](#services)). Every probe has a time limit and gives empty values when it fails,
 so the command still exits 0.
+
+## What the process tree adds
+
+The hook knows only what Claude Code tells it, and two things tell it nothing: approving a permission prompt and pressing
+Esc. After an approval the session stays `waiting` through the whole approved command; after an Esc it stays `working` (and
+a subagent stays listed) although nothing runs. So `clawd-status sessions` also looks at the session's Claude Code process
+(the `pid` and `pid_start` the hook recorded, which it already uses to drop dead sessions) and at when the hook last wrote
+the file, and corrects what it **reports**. It never writes the session file: the hook stays its only writer, and a
+corrected session is marked as corrected. (The one file it does write is a short memory that keeps an approval from
+flickering, see "The hold".)
+
+### What a Bash tool looks like from outside
+
+Seen with Claude Code 2.1.353 in headless runs (`claude -p` with a logging hook, and a watcher sampling the process
+tree every 40 ms). A permission prompt was stood in for by a permission-prompt MCP tool that answers after a few seconds:
+Claude Code fires PermissionRequest for it as for a dialog, then runs the approved tool the same way. The shell was zsh in
+most runs and bash in one.
+
+- A Bash tool call starts one shell as a **direct child of the Claude Code process** (30 to 300 ms after the PreToolUse
+  event, or after the approval when there was a prompt): `<shell> -c "source <snapshot file> ... && eval '<the command>' <
+  /dev/null && pwd -P >| <file>"`. The command is in single quotes (a `'` inside it is written `'"'"'`), and the command
+  itself is a child of that shell. The shell lives exactly as long as the command. The first Bash call of a session first
+  starts a short shell (`<shell> -c -l ...`, about 0.2 s) that writes the snapshot file.
+- A tool that runs inside the process (Read, Write, Edit, WebFetch, MCP calls, the agent tools) starts nothing. After an
+  approved Write the PostToolUse event came 10 ms later.
+- Hooks are children too, for as long as they run (tens of milliseconds here), and MCP servers are children from the start
+  of the session. A subagent's Bash is a child of the same process.
+- An interrupt (the SDK's `interrupt` request) while a Bash tool ran killed the shell and its command within 40 ms and fired
+  **no event**: not Stop, PostToolUse or PostToolUseFailure. An interrupt while the model was writing fired none either,
+  and left no child. With a subagent running, no SubagentStop followed. Esc in the terminal itself was not driven (it
+  needs a terminal), so it is assumed to abort the same way.
+
+### The rules
+
+Times are the hook's: `since`, `turn_started` and the file's modification time are whole seconds, so a moment is up to a
+second later than it says, and every comparison below keeps 2 s of room in the direction that leaves the session as the hook
+wrote it. A start time is field 22 of `/proc/<pid>/stat`, in ticks since boot (100 a second); `/proc/uptime` turns the
+hook's epoch seconds into ticks.
+
+| Rule | Looks at | Needs all of | Reports |
+|---|---|---|---|
+| **approved** | state `waiting`, detail `Wants to run Bash: <command>`, where the command's first word (up to a blank or a single quote) is not empty | a direct child of the process that is running, started at least 2 s after `since`, whose command line holds `eval '<that word>` followed by a blank or the closing quote; and the process is still the one in the file | `working`, activity `bash`, detail `Running Bash: <command>`, station by the usual rule (`bash`, or `meeting` with subagents) |
+| **interrupted** | state `working`, activity `bash`, detail `Bash` or `Bash · ...`, no subagents, no pending Stop | the hook last wrote the file 60 s ago or more; a valid `turn_started`; **no** running child of this turn (one that started no earlier than 2 s before `turn_started`); and no older child that is a shell | `idle`, activity `none`, detail as the hook wrote it |
+| **stale** | state `working` otherwise | the hook last wrote the file 600 s ago or more (3600 s when the tool in flight is neither Bash nor a quick one such as Read or Edit: an MCP call, an agent); the same test of children | the state as the hook wrote it, plus `stale` |
+
+Why each is safe:
+
+- **approved** needs positive evidence that the thing asked for is running: a process the Claude Code process started *after*
+  the prompt, that is a Bash tool's shell, and whose command is the one in the prompt. A hook, an MCP server, the shell that
+  builds the snapshot, an earlier command still running and a command with another first word all fail one of those. With no
+  evidence, or any doubt (a child that vanished while being read, a list that cannot be read, no `/proc/uptime`, a
+  command that starts with a single quote), the session stays `waiting`. If a future Claude Code words its shell differently,
+  the rule finds nothing and the prompt stays shown: it fails in the safe direction. Two approved commands with the same
+  first word running at once are not told apart (a match is a match).
+- **interrupted** relies on the fact that a Bash tool in flight always has its shell as a child of the process. It does not
+  look for that shell by name: *any* running child of this turn (a hook, a background command, anything) counts as a sign of
+  life, so a Claude Code that words its shell differently makes the rule stay quiet, not wrong. A child that is a shell and
+  older than the turn could be a command in the background or a shell Claude Code keeps for its commands (then a command
+  running in it would leave no child), so it also keeps the rule quiet. The 60 s are for the time the tool needs to show up: 30 to 300 ms normally, longer while a
+  classifier or a slow PreToolUse hook decides (a hook's own process is a child, and counts). With subagents, a pending
+  Stop or any other tool in flight the rule does not apply: a subagent can be writing for a long time, and a tool that
+  runs inside the process leaves nothing to look for.
+- **stale** changes no state, because there is no safe rule: a model can write silently for minutes (a long file in one
+  tool call produces no event until it is complete), and an MCP call can take an hour. It only says that the hook
+  has been silent that long and nothing of this turn runs, which is true whatever the cause. The widget dims the row.
+
+**The hold.** The shell of an approved command is gone the moment the command ends, but the hook needs a few tens of
+milliseconds to write what the end fires (PostToolUse). A poll in that gap would show the prompt again for a second or two (this
+was seen once in a real run, polled every 0.25 s). So each time the rule sees the shell, `clawd-status` writes
+`$CLAWD_STATE_DIR/approved/<session id>` (`<since of the prompt> <epoch seconds>`, mode 0600), and the verdict holds for 5 s
+from there, for that prompt only (a later prompt has a later `since`). Holding does not renew itself, so an approved command
+that you interrupt shows `working` for at most 5 s more, then `waiting`. The files go when their session's file is gone.
+This is the one thing the overlay writes; it never writes a session file.
+
+Only the file's modification time says when the hook last wrote (every event rewrites the file, including the ones that
+change nothing in it), so it costs one `stat` call for all the sessions, and only when a working session has been in its
+state for longer than its limit (60 s for a Bash tool, 600 s for most of the rest, 3600 s for an MCP call or an agent).
+
+What is looked at is the process's children as its main thread lists them (`/proc/<pid>/task/<pid>/children`; Claude Code
+starts its commands from it) and each child's `stat` and `cmdline`. All of it is read with shell builtins. Whatever cannot
+be read, because a process exited between two reads or the file is not there, is no evidence: nothing is corrected. After
+looking, the pid is checked once more against `pid_start`, so a pid that was reused meanwhile corrects nothing.
+
+### The output
+
+A corrected or marked session has these fields in addition to the usual ones; every other session has none of them.
+
+| Field | Meaning |
+|---|---|
+| `state_source` | `"inferred"` when `state` is not what the hook wrote (approved or interrupted) |
+| `hook_state` | what the hook wrote, with `state_source` |
+| `inferred` | `"approved"` or `"interrupted"`, with `state_source` |
+| `stale` | `true` when the hook has been silent for the time above and nothing of this turn runs |
+| `stale_s` | seconds since the hook last wrote, with `stale` |
+
+`state`, `activity`, `detail`, `rank` and `station` are the corrected ones, and the order, `most_urgent` and `waiting` follow
+them: an approved prompt no longer counts as waiting and does not hold the panel icon at "needs you". `since` and `age_s`
+stay the hook's (the time since the state it wrote began). The widget puts a note in front of the detail line of a
+corrected or stale session (`inferred: approved`, `inferred: interrupted`, `no activity for 12 m`) and dims it.
+
+### What it still cannot see
+
+- **A prompt for any other tool.** Edit and Write end within milliseconds of the approval, so nothing is lost, but a
+  WebFetch, an MCP call or an agent start that you approved leaves the session `waiting` until the tool ends; there is no
+  child to look for. For an agent, the subagent's own events (which carry its `agent_id`) do not end the lead's prompt
+  either, by the hook's rule above.
+- **Another command with the same first word.** A prompt for `git push` is shown as approved while any shell of a command that
+  begins with `git`, started after the prompt, is running: a parallel read-only `git status` that Claude Code runs beside
+  the open prompt would do it, until that command ends. (A prompt blocks the tools that need it, so this needs two tool calls at once.)
+- **A prompt you approve and then interrupt.** The command ends and nothing marks the approval, so the session is shown
+  `waiting` again (the hook's word) until its next event. A prompt you dismiss with Esc looks the same as one still open.
+- **An interrupt while Claude is writing, or while a tool that runs inside the process (an MCP call, an agent) is in
+  flight.** There is nothing to look for; the session is only marked `stale` after 10 minutes (an hour for those tools).
+- **Subagents.** One that ends without a SubagentStop stays listed up to two hours, and a Stop that waited for it keeps the
+  session `working` ("waiting on 1 subagent") for as long: `stale` marks that after 10 minutes of silence, but the count and
+  the meeting room stay.
+- **Claude Code versions that run commands another way.** What is above was seen with 2.1.353, zsh and bash, on Linux. A
+  version that starts commands from a long-lived shell, or through another process, makes the approved rule find nothing
+  (the prompt stays shown), and the interrupted rule is held back by its shell test; a wrapper that is not a shell and
+  not a direct child could still make it report an interrupt for a command that runs. [VERIFY.md](VERIFY.md) says how to
+  look at it again.
 
 ## Go to session
 

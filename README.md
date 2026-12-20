@@ -188,6 +188,16 @@ The list under the office has a row for each session: a dot in the state's colou
 colour, the detail line, and the state with its age (`just now`, `42 s`, `5 m`, `2 h 5 m`, `3 d`). It shows six rows and
 scrolls when there are more. Sessions that need you come first, then errors, working, finished, ready and idle.
 
+Two notes can stand in front of the detail line, which is then dimmed. They mean that what you see is not just what Claude
+Code's hook reported:
+
+- `inferred: approved`: you approved a Bash command and it is running, so the session shows as working, not waiting.
+- `inferred: interrupted`: a Bash command stopped (Esc) and nothing else is running, so the session shows as idle.
+- `no activity for 12 m`: the session says it is working but has sent no event for that long, and nothing of this turn runs.
+  Its state is not changed, because Claude can write silently for minutes.
+
+How these are worked out, and what they cannot see, is in [docs/INTERNALS.md](docs/INTERNALS.md#what-the-process-tree-adds).
+
 Click a row to open it. It then shows three buttons:
 
 - **Go to session** selects the session's tab in Konsole and brings that window to the front. In VS Code or the Claude app
@@ -428,11 +438,19 @@ open writes its file again at its next event.
 
 ## Known limits
 
-- **`waiting` stays shown while a long command you approved runs.** Claude Code fires no event when you approve, so the
-  state changes at the next event, usually the end of the tool.
-- **An Esc interrupt fires no Stop,** so after one the state can be wrong (`working` or `waiting`) until the next event.
+- **`waiting` stays shown while a long command you approved runs, unless it is a Bash command.** Claude Code fires no
+  event when you approve. For a Bash command `clawd-status` sees its shell start (a child of the Claude Code process that
+  carries the command) within a second or two and shows the session as `working` (`inferred: approved`). For any other tool
+  (a web fetch, an MCP call, an agent) there is nothing to see, so the session stays `waiting` until the tool ends; Edit and
+  Write end within milliseconds anyway. If you interrupt the approved command, the session goes back to `waiting` (the
+  hook's word) until its next event.
+- **An Esc interrupt fires no Stop.** If a Bash command was running, `clawd-status` notices a minute later that its shell is
+  gone and shows the session as `idle` (`inferred: interrupted`). An interrupt at any other time (Claude writing, an MCP
+  call, subagents) leaves nothing to see, so the session keeps showing `working` and is only dimmed with
+  `no activity for 12 m` after 10 minutes (an hour while an MCP call or an agent is in flight).
 - **A subagent that ends without a SubagentStop stays counted for two hours after its last event.** Until then a Stop leaves
-  the session `working` ("waiting on 1 subagent") instead of `done`, and the meeting room stays occupied. The time is only
+  the session `working` ("waiting on 1 subagent") instead of `done`, and the meeting room stays occupied (after 10 minutes of
+  silence the row says `no activity for 12 m`). The time is only
   checked when the session sends an event, so a session that goes quiet right after such a Stop keeps showing `working`
   until its next event. Subagents counted without an `agent_id` never expire; a SessionStart (`/clear`, resume) clears them.
 - **A prompt ends at the asking agent's next event, whichever tool that is.** If one agent runs two tool calls at once and
@@ -471,7 +489,9 @@ VS Code, or the Claude app). It always exits 0 and prints nothing, because the o
 the session, and it takes about 10 ms. `SessionEnd` deletes the file.
 
 The widget never reads those files itself. It runs `bin/clawd-status sessions`, which sorts the sessions by urgency, works
-out each station and age, and drops the sessions whose process has gone. The buttons run `bin/clawd-go`,
+out each station and age, drops the sessions whose process has gone, and corrects the two things the hook cannot see (a
+Bash command you approved, a Bash command you interrupted) from the Claude Code process's children, without writing to the
+session files. The buttons run `bin/clawd-go`,
 `bin/clawd-service`, `bin/clawd-new-session` and `bin/clawd-launch`. The widget's logic that does not draw anything is
 plain JavaScript in `package/contents/code/`, so it can be tested with `node`.
 
