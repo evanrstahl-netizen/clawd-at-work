@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
-  stateLabel, stateColor, poseOfState, summary, formatAge, shellQuote, firstLine, accountColor,
+  stateLabel, stateColor, poseOfState, summary, formatAge, shellQuote, firstLine, accountColor, stateNote, detailLine,
 } from '../package/contents/code/format.mjs';
 
 // ---- shellQuote: what /bin/sh sees must be exactly the text ----
@@ -163,4 +163,47 @@ test('firstLine: the first non-empty trimmed line, or nothing', () => {
   assert.equal(firstLine(undefined), '');
   assert.equal(firstLine(null), '');
   assert.equal(firstLine(12), '12');
+});
+
+// ---- stateNote and detailLine: a state that clawd-status corrected or marked says so ----
+
+test('stateNote: nothing for a state that is the hook\'s own', () => {
+  for (const s of [{}, { state: 'working', detail: 'Bash · ls' }, { state_source: 'hook' }, { stale: false, stale_s: 900 }, null, undefined, 'x']) {
+    assert.equal(stateNote(s), '', JSON.stringify(s));
+  }
+});
+
+test('stateNote: a corrected state says what the correction was', () => {
+  assert.equal(stateNote({ state_source: 'inferred', inferred: 'approved' }), 'inferred: approved');
+  assert.equal(stateNote({ state_source: 'inferred', inferred: 'interrupted' }), 'inferred: interrupted');
+  // a reason this widget does not know is still shown as inferred, never as the hook's word
+  assert.equal(stateNote({ state_source: 'inferred', inferred: 'something-new' }), 'inferred');
+  assert.equal(stateNote({ state_source: 'inferred' }), 'inferred');
+});
+
+test('stateNote: a session with no events for a while says for how long', () => {
+  assert.equal(stateNote({ stale: true, stale_s: 600 }), 'no activity for 10 m');
+  assert.equal(stateNote({ stale: true, stale_s: 7500 }), 'no activity for 2 h 5 m');
+  assert.equal(stateNote({ stale: true, stale_s: 200000 }), 'no activity for 2 d');
+  assert.equal(stateNote({ stale: true }), 'no activity for a while');
+  // only the exact boolean counts, so a stray value in the document cannot dim a row
+  for (const v of ['true', 1, 'yes', {}, null]) assert.equal(stateNote({ stale: v, stale_s: 900 }), '', String(v));
+});
+
+test('stateNote: a correction wins over a marker, and the note is plain text', () => {
+  assert.equal(stateNote({ state_source: 'inferred', inferred: 'approved', stale: true, stale_s: 900 }), 'inferred: approved');
+  for (const s of [{ state_source: 'inferred', inferred: '<b>x</b>' }, { stale: true, stale_s: '<b>9</b>' }]) {
+    assert.ok(!stateNote(s).includes('<'), JSON.stringify(s));
+  }
+});
+
+test('detailLine: the hook\'s detail, with the note in front when there is one', () => {
+  assert.equal(detailLine({ detail: 'Bash · ls' }), 'Bash · ls');
+  assert.equal(detailLine({ detail: 'Bash · sleep 40', state_source: 'inferred', inferred: 'interrupted' }),
+    'inferred: interrupted · Bash · sleep 40');
+  assert.equal(detailLine({ detail: 'Thinking', stale: true, stale_s: 900 }), 'no activity for 15 m · Thinking');
+  assert.equal(detailLine({ stale: true, stale_s: 900 }), 'no activity for 15 m');
+  assert.equal(detailLine({}), '');
+  assert.equal(detailLine(null), '');
+  assert.equal(detailLine({ detail: 12 }), '12');
 });

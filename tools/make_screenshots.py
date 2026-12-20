@@ -4,7 +4,7 @@
     python3 tools/make_screenshots.py [scene ...]
 
 Scenes: popup (popup.png, new-session.png, confirm.png, style-picker.png), history (history.png), header (header.png), office
-(office.gif), styles (office-<style>.png and office-<style>-stress.png for each office style), compact (compact.png, compact-floors.png),
+(office.gif), styles (office-<style>.png and office-<style>-stress.png for each office style), compact (compact.png, compact-floors.png, compact-768-<style>.png),
 stations (stations.png), sky (sky.png), panel (panel-icon.png, panel-icon.gif), poses (poses.png). With no argument every scene is
 rendered.
 
@@ -45,9 +45,12 @@ ACCOUNTS = {"Personal": "#ffe08a", "Work": "#5aa9e6"}  # config/accounts.default
 RANK = {"waiting": 5, "error": 4, "working": 3, "done": 2, "ready": 1, "idle": 0}
 
 
-def agent(kind, activity, detail="", waiting=False):
+def agent(kind, activity, detail=None, waiting=False):
     """One entry of a session's `agents`: its type (general, explore or review), what it does (brief, think, read, write, bash, web),
-    the one line of detail, and whether it asks for a permission."""
+    the one line of detail (a subagent that is being briefed says `Briefing`, as the hook writes it), and whether it asks for a
+    permission."""
+    if detail is None:
+        detail = "Briefing" if activity == "brief" else "Thinking" if activity == "think" else ""
     return {"type": kind, "activity": activity, "detail": detail, "waiting": waiting}
 
 
@@ -78,7 +81,7 @@ def session(sid, project, account, state, detail, age, activity="none", subagent
         "since": NOW - age,
         "turn_started": NOW - age - 200,
         "subagents": subagents,
-        "subagent_ids": [f"agent-{i}" for i in range(subagents)],
+        "subagent_ids": [a["id"] for a in listed] if agents is not None else [f"agent-{i}" for i in range(subagents)],
         "subagent_started": [NOW - age] * subagents,
         "stop_pending": stop_pending,
         "waiting_agent": "" if state == "waiting" else None,
@@ -91,8 +94,7 @@ def session(sid, project, account, state, detail, age, activity="none", subagent
         "rank": RANK[shown],
         "age_s": age,
     }
-    if agents is not None:
-        doc["agents"] = listed
+    doc["agents"] = listed       # the key is always there, as in `clawd-status sessions` (empty for a session without subagents)
     return doc
 
 
@@ -453,14 +455,17 @@ def scene_styles(stage, qml):
 
 def scene_compact(stage, qml):
     """compact.png: the default style on a 1920 x 1080 screen (a short list, Services folded); compact-floors.png: Two floors, the
-    tallest room, which needs the office at 0.75 there."""
+    tallest room, which needs the office at 0.75 there; compact-768-<style>.png: each style on a 1366 x 768 screen (the office at
+    0.5, centred on its band, with its tags and labels as real text)."""
     stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
     stage.write_fake("services.json", json.dumps(SERVICES))
     stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
-    for style, name in (("open", "compact"), ("floors", "compact-floors")):
-        stage.configure(style=style, selected="", availableWidth=1920, availableHeight=1080 - 44)
+    shots = [("open", 1920, 1080, "compact"), ("floors", 1920, 1080, "compact-floors")]
+    shots += [(style, 1366, 768, f"compact-768-{style}") for style in STYLE_IDS]
+    for style, w, h, name in shots:
+        stage.configure(style=style, selected="", availableWidth=w, availableHeight=h - 44)
         log = stage.run_qml(qml, "compact")
-        print("  " + style + ": " + next(ln for ln in log if "COMPACT level" in ln).split("qml: ")[-1])
+        print("  " + name + ": " + next(ln for ln in log if "COMPACT level" in ln).split("qml: ")[-1])
         matte(stage.out / "compact-raw", stage.out / "compact-raw.png")
         shutil.copy(stage.out / "compact-raw.png", IMAGES / f"{name}.png")
 

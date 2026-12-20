@@ -107,7 +107,7 @@ Item {
             fake.sessionModel.clear();
             for (let i = 0; i < list.length; i++) {
                 const s = list[i];
-                fake.sessionModel.append({ sid: s.session_id, project: s.project, cwd: s.cwd, sstate: s.state, detail: s.detail,
+                fake.sessionModel.append({ sid: s.session_id, project: s.project, cwd: s.cwd, sstate: s.state, detail: s.detail, dim: false,
                                            ageS: s.age_s, host: s.host, acctLabel: s.account.label, acctColor: s.account.color });
             }
             popup.selectedId = selected || "";

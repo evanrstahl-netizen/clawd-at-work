@@ -416,7 +416,7 @@ Item {
 
                 readonly property var info: office.byId[sid] || null
                 readonly property var agent: office.agentsByKey[key] || null
-                readonly property string detail: info ? String(info.detail || "") : ""
+                readonly property string detail: info ? Format.detailLine(info) : ""
                 // A lead's tooltip is what it is doing; a subagent's says whose it is, which one, what kind, and what it is doing.
                 readonly property string tipText: kind === "sub"
                     ? (info ? String(info.project) : "") + " · " + shortName + (agent && agent.type ? " · " + agent.type : "")

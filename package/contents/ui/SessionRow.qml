@@ -19,6 +19,7 @@ Item {
     required property string cwd
     required property string sstate
     required property string detail
+    required property bool dim              // the state is inferred or stale (the detail starts with the note)
     required property real ageS
     required property string host
     required property string acctLabel
@@ -158,7 +159,7 @@ Item {
                 Layout.minimumWidth: 0
                 text: row.detail
                 elide: Text.ElideRight
-                color: Theme.colors.textSecondary
+                color: row.dim ? Theme.colors.textMuted : Theme.colors.textSecondary
                 font.pixelSize: Theme.fonts.secondary
             }
             Text {

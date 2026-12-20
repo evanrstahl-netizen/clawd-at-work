@@ -8,12 +8,16 @@
 #
 # sessions: reads $CLAWD_STATE_DIR/sessions/*.json (default state dir: ~/.local/state/clawd-panel), which
 # clawd-hook writes, and prints
-#   {"sessions": [<the file, with state, station, rank and age_s>], "quiet": bool, "history": bool,
+#   {"sessions": [<the file, with state, station, rank, age_s and agents>], "quiet": bool, "history": bool,
 #    "most_urgent": state|null, "waiting": int}
 # sorted by rank (waiting 5, error 4, working 3, done 2, ready 1, idle 0), then by `since` (the session that has been
 # in its state longest first), then by id. A `done` session whose `since` is 600 s or more old is shown as `idle`.
-# `station` is where the office puts the session's Clawd: a working session's activity (think|read|write|bash|web;
-# anything else is think), `meeting` while it has subagents, otherwise its state. age_s is now - since, never below 0.
+# `station` is where the office puts the session's Clawd: `meeting` while the session is working and one of its agents is being
+# briefed (activity `brief`), otherwise a working session's activity (think|read|write|bash|web; anything else is think),
+# and any other session's state. age_s is now - since, never below 0.
+# `agents` is what each subagent of the session is doing, from the hook's records: [{id, type, activity (brief|think|read|
+# write|bash|web), detail, waiting, since}] in start order, at most 64, every text one plain line (id and type at most 64
+# characters, detail 80), `waiting` when the session waits for you with this agent's question open. [] for a file without records.
 # A session whose process is gone (no /proc/<pid>, or field 22 of its stat line differs from pid_start) is dropped
 # and its files are deleted: <sid>.json, .<sid>.lock and notified/<sid>. So are lock files that have no .json and are
 # more than 60 s old. A file that is not a session document (half written, wrong shape) is skipped and left alone.
@@ -52,6 +56,30 @@
 # time); an empty file that no session owns goes, and so does a `.<session id>.<pid>.tmp` left by an interrupted trim once it
 # is more than a minute old. Lines that do not parse, or have no usable time and state, are skipped. It always exits 0 and prints one line.
 #
+# The overlay: the hook only sees events, and two things fire none, so the state it wrote can be wrong. This script
+# checks the session's Claude Code process (the children of its pid, and when the hook last wrote the file) and reports
+# a corrected state. It never writes the session file: the hook stays its only writer, and the overlay is marked, so
+# that nothing mistakes it for the hook's word. The rules are in docs/INTERNALS.md; in short:
+#   approved   a `waiting` session whose prompt is for a Bash command, and whose process has a shell that started after the
+#              prompt and runs exactly that command (read from `... && eval '<command>' < /dev/null ...`, how Claude Code
+#              starts a Bash tool; compared whole, or on the 60 characters shown when the hook cut it), is shown as `working`
+#              (activity bash, detail "Running Bash: ..."). Anything less leaves it `waiting`. The verdict is kept for 5 s
+#              after the shell was last seen (the hook needs a moment to record the command's end), in
+#              $CLAWD_STATE_DIR/approved/<sid>, the one thing this script writes besides the services' status cache
+#   interrupted a `working` session whose last tool was a Bash command, silent for 60 s, with no child of this turn in the
+#              process at all (a running command is always one), is shown as `idle`. Esc kills the command and fires no event
+#   stale      any other `working` session silent for 10 minutes (an hour when the tool in flight is one that starts no
+#              process, such as an MCP call) with no child of this turn keeps its state and gets "stale": true
+# A corrected session carries "state_source": "inferred", "hook_state" and "hook_since" (what the hook wrote), "inferred"
+# (approved | interrupted), and a `since` and `age_s` that count from when the evidence began; a stale one "stale": true and
+# "stale_s" (seconds since the hook last wrote). All are absent otherwise. rank, station, most_urgent, waiting and the order
+# follow the corrected states. A process with more than 64 children is not looked into. Everything that goes into arithmetic
+# is checked to be a plain integer first, so a hand-damaged file costs only its own session's correction. Cost: nothing extra
+# in the steady state; a working session that has been in its state for a minute or more adds one stat call (for all of
+# them), and a correction one more jq call (and, the first time a prompt is approved, one mkdir); /proc is read with
+# builtins. Whatever cannot be read (a process that exited, a missing file) is no evidence: the session is reported as the
+# hook wrote it.
+#
 # services: {"services": [...], "gpu": {...} | null} on one line. The services are the ones listed in
 # ${CLAWD_CONFIG_DIR:-~/.config/clawd-panel}/services.json (see clawd-service and config/services.example.json), in that
 # order, at most 8, each as
@@ -77,8 +105,9 @@
 # {"services": [], "gpu": ...}. This script makes no network call itself.
 # gpu          one nvidia-smi query; null without --gpu and while the quiet file exists
 #
-# Other variables: CLAWD_NOW (epoch seconds; tests only, replaces the clock), CLAWD_COMMAND_TIMEOUT (see above), and for
-# history CLAWD_HISTORY_TTL, CLAWD_HISTORY_MAX_LINES and CLAWD_HISTORY_MAX_SEGMENTS (see above; tests only).
+# Other variables: CLAWD_NOW (epoch seconds; tests only, replaces the clock), CLAWD_PROC_DIR (tests only, replaces /proc: a
+# folder with `uptime` and, per process, `stat`, `comm`, `cmdline` and `task/<tid>/children`), CLAWD_COMMAND_TIMEOUT (see above),
+# and for history CLAWD_HISTORY_TTL, CLAWD_HISTORY_MAX_LINES and CLAWD_HISTORY_MAX_SEGMENTS (see above; tests only).
 
 # fd 3 keeps the real stderr for usage errors; everything else stays silent (the widget reads stdout only)
 exec 3>&2 2>/dev/null
@@ -90,8 +119,9 @@ usage() {
 }
 
 state_dir=${CLAWD_STATE_DIR:-$HOME/.local/state/clawd-panel}
+proc=${CLAWD_PROC_DIR:-/proc}
 now=${CLAWD_NOW:-$EPOCHSECONDS}
-[[ $now =~ ^[0-9]+$ ]] || now=$EPOCHSECONDS
+[[ $now =~ ^[0-9]{1,12}$ ]] || now=$EPOCHSECONDS
 now=$((10#$now))
 quiet=false
 [[ -e $state_dir/quiet ]] && quiet=true
@@ -100,6 +130,309 @@ history_on=true
 
 # a session id as the hook writes it: it is the file's name, so nothing else is ever opened or deleted
 sid_re='^[A-Za-z0-9_-]{1,128}$'
+
+# How long (seconds) a session has to be silent before the overlay looks at it, by what the hook saw last.
+quiet_bash=60       # a Bash tool: its command is a child of the process within a second, for as long as it runs
+quiet_think=600     # thinking, or a tool that is over in moments (Read, Edit, WebFetch)
+quiet_tool=3600     # a tool that starts no process of its own and may run a long time (an MCP call, an agent)
+margin=2            # seconds of room around the moment a prompt or a turn began: the hook's clock has whole seconds only
+hold=5              # seconds an approval stays shown after the command's shell was last seen (see remember_approval)
+max_children=64     # a process with more children than this is not looked into: nothing is said about it
+
+# The two jq programs share these: a rank per state, and the office station of a record: a working session is in the meeting
+# room while one of its agents (the cleaned `agents` list of the record) is being briefed, and otherwise at the station of
+# its own activity, with agents or without.
+read -r -d '' jq_common <<'JQ'
+def rank: {waiting: 5, error: 4, working: 3, done: 2, ready: 1, idle: 0};
+def station($state; $d):
+  if $state != "working" then $state
+  elif ($d.agents | type) == "array" and ($d.agents | any(.activity == "brief")) then "meeting"
+  elif ["think", "read", "write", "bash", "web"] | index($d.activity) then $d.activity
+  else "think" end;
+JQ
+
+# What the process tree could tell about a session, decided here from its record: "approve" for a prompt that asks to run a
+# Bash command (command($d) is the command as the prompt shows it, "" when it is missing, has a control character or is
+# over 400 characters), "bash" for a Bash tool in flight, "tool" for another tool in flight that may run long without a
+# process of its own (an MCP call, an agent), "think" for the rest of a working session (thinking, a quick tool, or a turn
+# with subagents), "" for every other state. A second is a number the shell may do arithmetic on: an integer from 0 to 1e12,
+# else "-" (jq writes 1e+30 for a big one).
+read -r -d '' jq_probe <<'JQ'
+def command($d):
+  ($d.detail | if type == "string" and startswith("Wants to run Bash: ") then ltrimstr("Wants to run Bash: ") else "" end)
+  | if length >= 1 and length <= 400 and (explode | all(. == 32 or (. > 32 and . != 127 and (. < 128 or . > 160)))) then . else "" end;
+# the hook cuts a detail longer than 80 characters to 79 and an ellipsis: only a detail of exactly 80 that ends in one was cut
+def cut($d): ($d.detail | type) == "string" and ($d.detail | length) == 80 and ($d.detail | endswith("\u2026"));
+def probe($state; $d):
+  ($d.detail | if type == "string" then . else "" end) as $detail
+  | if $state == "waiting" then (if command($d) != "" then "approve" else "" end)
+    elif $state != "working" then ""
+    elif $d.activity != "bash" then "think"
+    elif $detail != "Bash" and ($detail | startswith("Bash · ") | not) then "tool"
+    elif (($d.subagents | type) == "number" and $d.subagents > 0) or $d.stop_pending == true then "think"
+    else "bash" end;
+def second: if type == "number" and . >= 0 and . <= 1e12 then floor | tostring else "-" end;
+JQ
+
+# The process table. kids_of <pid> fills `kids` with the pids of <pid>'s children, as its threads list them (Claude Code starts
+# its commands from the main one, and reading them all costs about 0.2 ms), and fails when no list can be read or there are
+# more than <max_children>. kid_stat <pid> sets kid_comm, kid_state and kid_start (the name, field 3 and field 22 of its stat
+# line; the name may hold anything, so the fields are counted after the last ") ") and fails for a process that is gone or a
+# line that is not one. A zombie or a dead process is not running. is_shell <name> says whether a process name is a shell's.
+kids=()
+kids_of() {
+    local f line c readable=1 limit=$((max_children * 11 + 12))
+    kids=()
+    for f in "$proc/$1"/task/*/children; do
+        [[ -r $f ]] || continue
+        readable=0
+        line=
+        # a list that fills <limit> characters has more entries than <max_children> (a pid and its blank are 11 at most): it is
+        # not read on, nor split into words
+        IFS= read -r -N "$limit" line < "$f" && return 1
+        set -f
+        for c in $line; do
+            [[ $c =~ ^[0-9]{1,10}$ ]] && kids+=("$c")
+        done
+        set +f
+        (( ${#kids[@]} <= max_children )) || return 1
+    done
+    (( readable == 0 ))
+}
+kid_stat() {
+    local line
+    read -r line < "$proc/$1/stat" || return 1
+    [[ $line == *') '* ]] || return 1
+    kid_comm=${line#*\(}
+    kid_comm=${kid_comm%\)*}
+    set -f
+    set -- ${line##*) }
+    set +f
+    kid_state=$1 kid_start=${20-}
+    [[ $kid_start =~ ^[0-9]{1,15}$ ]]
+}
+is_shell() {
+    case $1 in sh | bash | zsh | fish | dash | ash | ksh | csh | tcsh) return 0 ;; esac
+    return 1
+}
+
+# running_child <pid> <tick>: succeeds when a direct child of <pid> that is still running started at <tick> or later (this
+# script's own process, which a test starts from the session's, does not count). Fails with 1 when there is none, and with 2
+# when there is no telling: the children cannot be read (or are too many), or an older child is a shell, which could be a
+# background command or a shell that Claude Code keeps for its commands (one per command is how it works now), and a command
+# running in it would leave no child of its own.
+running_child() {
+    local c shell=0
+    kids_of "$1" || return 2
+    for c in "${kids[@]}"; do
+        [[ $c == "$$" ]] && continue
+        kid_stat "$c" || continue
+        [[ $kid_state == [ZXx] ]] && continue
+        (( kid_start >= $2 )) && return 0
+        is_shell "$kid_comm" && shell=1
+    done
+    (( shell )) && return 2
+    return 1
+}
+
+# approved_by_child <pid> <command as the prompt shows it> <tick> <cut>: succeeds when a direct child of <pid> that is still
+# running started at <tick> or later is a Bash tool's shell for exactly that command. Claude Code starts it as
+#   <shell> -c "<setup> && eval '<command>' < /dev/null && pwd -P >| <file>"
+# (exactly three arguments, the second `-c`, as captured: more or fewer is another shape and no match, which only leaves the
+# prompt shown; each ' of the command is written '"'"'). The command is what follows the first `&& eval '` (within the first
+# 4 KB: the setup is under 2) up to the LAST `' < /dev/null`, which is looked for in the last 300 characters only and has to be
+# followed by ` && pwd -P >| ` and a file name with no blank or quote in it, to the end: the command may hold a ` < /dev/null`
+# of its own, and the wrapper's is the end of the line. Then the quotes are undone and the blanks and control characters folded
+# into single spaces (what bash's [[:space:][:cntrl:]] matches here: a part of what the hook folds, so a difference only leaves the
+# texts unequal and the prompt shown), and the result has to be the prompt's command. <cut> is 1 when the hook cut the
+# prompt (a detail of 80 characters that ends in an ellipsis, which is not part of the command): then the child's command has
+# to begin with the 60 characters shown; otherwise it must be equal, and no longer than 8 KB before its blanks are folded.
+# Any doubt (a command line of another shape, an unreadable one, another name than a shell's) is no match. A command that is the
+# same text as the prompt's cannot be told from it: that is the one thing a sibling can still pass for.
+#
+# The bounds are for cost: bash's `${s#*x}` and `${s%x*}` take time with the square of the string when `x` is not there (3.5 s
+# for 120 KB), so each is only used on a string that is known to hold `x` (`[[ $s == *x* ]]` is linear) and is short or ends
+# where the match is.
+approved_by_child() {
+    local c script head pre q body tail t file blen want=$2 cut=$4
+    local -a argv
+    local quoted="'\"'\"'" anchor="&& eval '" tail_start="' < /dev/null && pwd -P >| "
+    [[ $cut == 1 ]] && want=${want%…}
+    kids_of "$1" || return 1
+    for c in "${kids[@]}"; do
+        [[ $c == "$$" ]] && continue
+        read -r kid_comm < "$proc/$c/comm" || continue         # the cheap look first: only a shell can be the one
+        is_shell "$kid_comm" || continue
+        kid_stat "$c" || continue
+        [[ $kid_state == [ZXx] ]] && continue
+        (( kid_start >= $3 )) || continue
+        mapfile -d '' -t argv < "$proc/$c/cmdline" || continue
+        (( ${#argv[@]} == 3 )) && [[ ${argv[1]} == -c ]] || continue   # exactly the three arguments Claude Code gives it
+        script=${argv[2]}
+        head=${script:0:4096}
+        [[ $head == *"$anchor"* ]] || continue
+        pre=${head%%"$anchor"*}
+        q=${script:${#pre}+${#anchor}}
+        tail=$q
+        (( ${#q} > 300 )) && tail=${q: -300}     # (a negative offset past the start is empty)
+        [[ $tail == *"$tail_start"* ]] || continue
+        t=${tail%"$tail_start"*}
+        file=${tail:${#t}+${#tail_start}}
+        [[ -n $file && $file != *[\'[:space:]]* ]] || continue
+        blen=$(( ${#q} - ${#tail} + ${#t} ))
+        [[ $cut == 1 ]] || (( blen <= 8192 )) || continue
+        body=${q:0:blen}
+        body=${body:0:8192}
+        body=${body//"$quoted"/\'}
+        body=${body//[[:space:][:cntrl:]]/ }
+        while [[ $body == *"  "* ]]; do body=${body//  / }; done
+        body=${body# }
+        body=${body% }
+        if [[ $cut == 1 ]]; then
+            [[ $body == "$want"* ]] && return 0
+        else
+            [[ $body == "$want" ]] && return 0
+        fi
+    done
+    return 1
+}
+
+# still_there <pid> <pid_start>: the process the file names is still that process (no exit and no new owner of the pid).
+still_there() {
+    local line want=$2
+    read -r line < "$proc/$1/stat" || return 1
+    set -f
+    set -- ${line##*) }
+    set +f
+    [[ $want == - || ${20-} == "$want" ]]
+}
+
+# The shell of an approved command is gone the moment the command ends, but the hook needs a few tens of milliseconds to
+# write what that fires (PostToolUse): a poll in between would show the prompt again, for a second or two. So the last time the
+# shell was seen is kept in $state_dir/approved/<sid> as "<since of the prompt> <first seen> <last seen> <the command as the
+# prompt shows it>" (seconds since the epoch), and the verdict holds for <hold> seconds from the last sight, for that prompt only:
+# the same `since` and the same command (another agent can ask while the state is still `waiting`, and its prompt has the first
+# one's `since`). Holding does not renew itself. The first sight is the start of the "working" the row reports.
+remember_approval() {
+    local dir=$state_dir/approved file
+    [[ -L $dir ]] && return 0
+    [[ -d $dir ]] || mkdir -p -- "$dir" || return 0
+    file=$dir/$1
+    # a link, a pipe (writing to it would wait for a reader for good) or a folder in the place of the file: leave it alone
+    [[ -L $file ]] && return 0
+    [[ ! -e $file || -f $file ]] || return 0
+    printf '%s %s %s %s\n' "$2" "$3" "$now" "$4" > "$file"
+}
+# approved_dir_ok: the folder of the memories is a folder of its own. A link to another folder is not followed: nothing there is
+# read, written or deleted.
+approved_dir_ok() {
+    [[ -d $state_dir/approved && ! -L $state_dir/approved ]]
+}
+# held_approval <sid> <since> <command>: succeeds, and sets held_first, while the memory of that prompt is at most <hold> seconds old
+held_first=
+held_approval() {
+    local f_since f_first f_seen f_command file=$state_dir/approved/$1
+    held_first=
+    approved_dir_ok || return 1
+    [[ -f $file && ! -L $file ]] || return 1             # a pipe there must not hold the poll up, a link is not followed
+    read -r f_since f_first f_seen f_command < "$file" || return 1
+    [[ $f_since == "$2" && $f_command == "$3" && $f_first =~ ^[0-9]{1,12}$ && $f_seen =~ ^[0-9]{1,12}$ ]] || return 1
+    (( f_first <= f_seen && f_seen <= now && now - f_seen <= hold )) || return 1
+    held_first=$f_first
+}
+
+# infer: decides the overlay for the sessions in the pr_* arrays and fills patch[<sid>] with "approved:<first seen>",
+# "interrupted:<the hook's last write>" or "stale:<seconds of silence>". All start times are ticks since boot (100 a second), so
+# a moment given in epoch seconds is turned into one through the uptime: tick(t) = uptime + 100 * (t - now). The hook's moments
+# are whole seconds (the true one is up to a second later), so a child counts as "after" a moment only from <margin> seconds
+# after it, and as "of this turn" from <margin> seconds before it: each is the choice that leaves the session as the hook wrote
+# it when in doubt. Everything that goes into arithmetic is checked to be a plain integer of at most 12 digits first.
+declare -A patch=()
+infer() {
+    local i n=${#pr_sid[@]} up upc limit m age tick rc line verdict first
+    local -A mtime=()
+    read -r up _ < "$proc/uptime" || return 0
+    [[ $up =~ ^[0-9]{1,12}\.[0-9]{2}$ ]] || return 0
+    upc=$((10#${up/./}))
+
+    # when the hook last wrote each working session's file, for the ones that have been in their state long enough to be quiet
+    local -a files=()
+    for (( i = 0; i < n; i++ )); do
+        case ${pr_probe[i]} in
+            bash) limit=$quiet_bash ;;
+            think) limit=$quiet_think ;;
+            tool) limit=$quiet_tool ;;
+            *) continue ;;
+        esac
+        (( now - pr_since[i] >= limit )) && files+=("$dir/${pr_sid[i]}.json")
+    done
+    if (( ${#files[@]} )); then
+        while read -r m line; do
+            line=${line##*/}
+            [[ $m =~ ^[0-9]{1,12}$ ]] && mtime[${line%.json}]=$m
+        done < <(stat -c '%Y %n' -- "${files[@]}")
+    fi
+
+    for (( i = 0; i < n; i++ )); do
+        case ${pr_probe[i]} in
+            approve)
+                tick=$((upc + 100 * (pr_since[i] + margin - now)))
+                verdict=
+                held_approval "${pr_sid[i]}" "${pr_since[i]}" "${pr_cmd[i]}"
+                first=$held_first
+                if approved_by_child "${pr_pid[i]}" "${pr_cmd[i]}" "$tick" "${pr_cut[i]}"; then
+                    verdict=seen
+                    first=${first:-$now}
+                elif [[ -n $first ]]; then
+                    verdict=held
+                fi
+                if [[ -n $verdict ]] && still_there "${pr_pid[i]}" "${pr_start[i]}"; then
+                    patch[${pr_sid[i]}]=approved:$first
+                    [[ $verdict == seen ]] && remember_approval "${pr_sid[i]}" "${pr_since[i]}" "$first" "${pr_cmd[i]}"
+                fi
+                ;;
+            bash | think | tool)
+                case ${pr_probe[i]} in bash) limit=$quiet_bash ;; think) limit=$quiet_think ;; *) limit=$quiet_tool ;; esac
+                m=${mtime[${pr_sid[i]}]-}
+                [[ $m =~ ^[0-9]{1,12}$ ]] && (( m <= now )) || continue
+                age=$((now - m))
+                (( age >= limit )) || continue
+                [[ ${pr_turn[i]} =~ ^[0-9]{1,12}$ ]] && (( pr_turn[i] <= now )) || continue
+                tick=$((upc + 100 * (pr_turn[i] - margin - now)))
+                running_child "${pr_pid[i]}" "$tick"
+                rc=$?
+                (( rc == 1 )) || continue
+                still_there "${pr_pid[i]}" "${pr_start[i]}" || continue
+                if [[ ${pr_probe[i]} == bash ]]; then patch[${pr_sid[i]}]=interrupted:$m; else patch[${pr_sid[i]}]=stale:$age; fi
+                ;;
+        esac
+    done
+}
+
+# The final document when something was corrected: the records as the first jq call made them, patched, put in order again
+# (a correction changes rank) with the totals worked out from the corrected states. A corrected state began when the evidence
+# did, so `since` and `age_s` are that (the hook's is kept as hook_since).
+read -r -d '' jq_overlay <<'JQ'
+def corrected($r; $since; $extra):
+  $r + {hook_state: $r.state, hook_since: $r.since, state_source: "inferred", since: $since, age_s: ([$now - $since, 0] | max)} + $extra
+  | .rank = rank[.state]
+  # the agent whose question was open is not waiting now, and its text follows the session's ("Running Bash: …")
+  | .agents = [.agents[] | (if .waiting then .detail = (.detail | sub("^Wants to run Bash"; "Running Bash")) else . end) | . + {waiting: false}]
+  | .station = station(.state; .);
+. as $recs
+| [ $recs[]
+    | . as $r
+    | ($patch[$r.session_id] // "" | split(":")) as $p
+    | if $p[0] == "approved" then
+        corrected($r; ($p[1] | tonumber);
+                  {inferred: "approved", state: "working", activity: "bash", detail: ($r.detail | sub("^Wants to run Bash"; "Running Bash"))})
+      elif $p[0] == "interrupted" then
+        corrected($r; ($p[1] | tonumber); {inferred: "interrupted", state: "idle", activity: "none"})
+      elif $p[0] == "stale" then $r + {stale: true, stale_s: ($p[1] | tonumber)}
+      else $r end ]
+| sort_by([-.rank, .since, .session_id]) as $s
+| {sessions: $s, quiet: $quiet, history: $history, most_urgent: ($s[0].state // null), waiting: ([$s[] | select(.state == "waiting")] | length)}
+JQ
 
 cmd_sessions() {
     local dir=$state_dir/sessions
@@ -112,20 +445,39 @@ cmd_sessions() {
         name=${name%.json}
         [[ $name =~ $sid_re && -f $f ]] || continue   # a folder or a fifo named like a session is not one
         content=
-        IFS= read -r -N 65536 content < "$f"   # a session file is under 2 KB; a bigger one is not ours
+        # a session file is about 1 KB, and 24 KB at most with 64 subagents whose ids, types and details are all at their caps
+        # (an id is cut to 64 characters but kept as it came, so 64 ids of control characters would be more, and past this
+        # read: not a thing Claude Code sends). A file that does not fit is not ours.
+        IFS= read -r -N 65536 content < "$f"
         [[ -n $content ]] && args+=("$name" "$content")
     done
 
     # One jq call checks every file, so a file that does not parse costs nothing more than itself, and prints
-    # one line per session in final order: sid, pid, pid_start ("-" for none), state, the finished record.
+    # one line per session in final order: sid, pid, pid_start ("-" for none), state, what the process tree could tell
+    # (see jq_probe), whether the hook cut the prompt (1 or 0), the prompt's command, since and turn_started in whole seconds ("-" for none or not usable), the finished
+    # record. Every field before the record is free of tabs and line breaks: the record is JSON, which has none.
     local program
     read -r -d '' program <<'JQ'
-def rank: {waiting: 5, error: 4, working: 3, done: 2, ready: 1, idle: 0};
-def station($state; $d):
-  if $state != "working" then $state
-  elif ($d.subagents | type) == "number" and $d.subagents > 0 then "meeting"
-  elif ["think", "read", "write", "bash", "web"] | index($d.activity) then $d.activity
-  else "think" end;
+# a text of the record as one plain line of at most $max characters (the hook's own are, but a file can be edited by hand)
+def plain($max): if type == "string"
+  then (.[0:400] | gsub("[\\p{C}\\p{Z}]+"; " ") | sub("^ "; "") | sub(" $"; "") | if length > $max then .[0:$max - 1] + "…" else . end)
+  else "" end;
+def stamp: if type == "number" and . >= 0 and . <= 1e12 then floor else null end;
+# The `agents` of a session: the hook's records {id, type, activity, detail, since, started} in the shape the widget gets,
+# {id, type, activity, detail, waiting, since}, in start order and at most 64 (the newest). `waiting` is the session waiting
+# for you with this agent's question open (the record's `waiting_agent`); an activity that is not one of the six is `think`;
+# a record without a usable id is left out. A file without records (the previous hook's) has none.
+def agents($d; $state):
+  [ ($d.agents | if type == "array" then .[] else empty end)
+    | select(type == "object")
+    | . as $a
+    | ($a.id | if type == "string" then . else "" end) as $raw
+    | {id: ($raw | plain(64)), type: ($a.type | plain(64)),
+       activity: ($a.activity | if . == "brief" or . == "think" or . == "read" or . == "write" or . == "bash" or . == "web" then . else "think" end),
+       detail: ($a.detail | plain(80)),
+       waiting: ($state == "waiting" and $raw != "" and $d.waiting_agent == $raw),
+       since: (($a.since | stamp) // ($a.started | stamp) // $now)}
+    | select(.id != "") ] | .[-64:];
 
 $ARGS.positional as $p
 | [ range(0; $p | length; 2) as $i
@@ -139,18 +491,26 @@ $ARGS.positional as $p
         and (($d.pid | type) == "number" and $d.pid >= 1 and $d.pid <= 4294967295 and $d.pid == ($d.pid | floor)))
     | ([$now - ($d.since | floor), 0] | max) as $age
     | (if $d.state == "done" and $age >= 600 then "idle" else $d.state end) as $state
+    | probe($state; $d) as $probe
+    | agents($d; $state) as $agents
     | { sid: $sid, since: $d.since, state: $state, pid: ($d.pid | tostring),
         start: ($d.pid_start | if type == "string" and test("^[0-9]+$") then . else "-" end),
-        rec: ($d + {state: $state, station: station($state; $d), rank: rank[$state], age_s: $age}) } ]
+        probe: $probe, cut: (if $probe == "approve" and cut($d) then "1" else "0" end),
+        cmd: (if $probe == "approve" then command($d) else "" end),
+        second: ($d.since | second), turn: ($d.turn_started | second),
+        rec: ($d + {state: $state, agents: $agents, station: station($state; {activity: $d.activity, agents: $agents}),
+                    rank: rank[$state], age_s: $age}) } ]
 | sort_by([-.rec.rank, .since, .sid])
 | .[]
-| [.sid, .pid, .start, .state, (.rec | tojson)]
+| [.sid, .pid, .start, .state, .probe, .cut, .cmd, .second, .turn, (.rec | tojson)]
 | join("\t")
 JQ
+    program=$jq_common$'\n'$jq_probe$'\n'$program
 
     local -a lines=() dead=()
     local -A dead_rec=() dead_pid=() dead_start=() replaced=()
-    local live="" line rest pid start state rec stat nwait=0 first=null count=0
+    local live="" line rest pid start state rec stat nwait=0 first=null count=0 probe cutflag cmd since turn
+    local -a pr_sid=() pr_probe=() pr_cmd=() pr_cut=() pr_since=() pr_turn=() pr_pid=() pr_start=()
     if (( ${#args[@]} )); then
         local out
         out=$(jq -nr --argjson now "$now" "$program" --args -- "${args[@]}" < /dev/null) || {
@@ -165,12 +525,17 @@ JQ
         name=${line%%$'\t'*}; rest=${line#*$'\t'}
         pid=${rest%%$'\t'*}; rest=${rest#*$'\t'}
         start=${rest%%$'\t'*}; rest=${rest#*$'\t'}
-        state=${rest%%$'\t'*}; rec=${rest#*$'\t'}
+        state=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+        probe=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+        cutflag=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+        cmd=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+        since=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+        turn=${rest%%$'\t'*}; rec=${rest#*$'\t'}
 
         # alive: /proc/<pid>/stat exists and, when the file says when the process started, field 22 is that.
         # comm (field 2) may hold spaces and parentheses, so the fields are counted after the last ") ".
         stat=
-        if read -r stat < "/proc/$pid/stat"; then
+        if read -r stat < "$proc/$pid/stat"; then
             set -f
             set -- ${stat##*) }
             set +f
@@ -178,12 +543,18 @@ JQ
         fi
         if [[ -z $stat ]]; then
             dead+=("$dir/$name.json" "$dir/.$name.lock" "$state_dir/notified/$name")
+            approved_dir_ok && dead+=("$state_dir/approved/$name")
             dead_rec[$name]=$rec dead_pid[$name]=$pid dead_start[$name]=$start
             continue
         fi
         live+=${live:+,}$rec
         (( count++ == 0 )) && first=\"$state\"
         [[ $state == waiting ]] && (( nwait++ ))
+        # a session whose `since` is not a usable number is reported as the hook wrote it
+        if [[ -n $probe && $since =~ ^[0-9]{1,12}$ ]]; then
+            pr_sid+=("$name") pr_probe+=("$probe") pr_cmd+=("$cmd") pr_cut+=("$cutflag") pr_since+=("$since") pr_turn+=("$turn") pr_pid+=("$pid")
+            pr_start+=("$start")
+        fi
     done
 
     # a lock file with no session file is what an ignored event leaves behind: more than 60 s old, it goes
@@ -201,10 +572,19 @@ JQ
         done < <(stat -c '%Y %n' -- "${locks[@]}")
     fi
 
+    # the approvals remembered for a session that is gone (its file deleted at SessionEnd, which the hook does not know of)
+    if approved_dir_ok; then
+        for f in "$state_dir/approved"/*; do
+            name=${f##*/}
+            [[ $name =~ $sid_re && ! -e $dir/$name.json ]] && dead+=("$f")
+        done
+    fi
+
     if (( ${#dead[@]} )); then
         end_histories
         if (( ${#replaced[@]} )); then
-            # a session id that started again (a resume) while the lock was awaited has a new session file, which is not ours to delete
+            # a session id that started again (a resume) while the lock was awaited has a new session file, which is not ours to
+            # delete: nor is what the overlay remembered of it (approved/<sid> goes with the same name)
             local -a gone=()
             local p
             for p in "${dead[@]}"; do
@@ -217,6 +597,22 @@ JQ
             dead=("${gone[@]}")
         fi
         (( ${#dead[@]} )) && rm -f -- "${dead[@]}"
+    fi
+
+    # the overlay, when some session has something the process tree could say about it
+    if (( ${#pr_sid[@]} )); then
+        infer
+        if (( ${#patch[@]} )); then
+            local patches="" key doc
+            for key in "${!patch[@]}"; do
+                patches+=${patches:+,}\"$key\":\"${patch[$key]}\"
+            done
+            if doc=$(printf '[%s]' "$live" | jq -c --argjson quiet "$quiet" --argjson history "$history_on" --argjson now "$now" \
+                    --argjson patch "{$patches}" "$jq_common"$'\n'"$jq_overlay") && [[ -n $doc ]]; then
+                printf '%s\n' "$doc"
+                return 0
+            fi
+        fi
     fi
 
     printf '{"sessions":[%s],"quiet":%s,"history":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$history_on" "$first" "$nwait"
@@ -506,10 +902,12 @@ hist_ends_with_end() {
 
 # hist_same_dead_process <session id>: whether the session file is, still, the one of the process that was found dead (or is gone):
 # its pid and pid_start are the ones in dead_pid and dead_start (`-` for none). Read under the session's lock, where the hook, which
-# holds it while it writes the file, cannot change it.
+# holds it while it writes the file, cannot change it. A link, a pipe or a folder in the place of the file is not read (it is
+# not a session file of ours): that counts as another process, so the session gets no end and its files are left alone.
 hist_same_dead_process() {
     local f=$state_dir/sessions/$1.json content= pid= start=-
-    [[ -e $f ]] || return 0
+    [[ -e $f || -L $f ]] || return 0
+    [[ -f $f && ! -L $f ]] || return 1     # a link, a pipe or a folder is no session file of ours, and is never read or deleted
     IFS= read -r -N 65536 content < "$f"
     [[ $content =~ \"pid\":[[:space:]]*([0-9]+) ]] && pid=${BASH_REMATCH[1]}
     [[ $content =~ \"pid_start\":[[:space:]]*\"([0-9]+)\" ]] && start=${BASH_REMATCH[1]}

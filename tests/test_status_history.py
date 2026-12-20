@@ -833,6 +833,19 @@ class DiedWithoutAnEnd(HistoryCase):
         self.assertEqual((hist["ended"][0]["final_state"], hist["ended"][0]["lost"], hist["ended"][0]["ended_at"]), ("working", True, T0))
         self.assertEqual([e["session_id"] for e in hist["live"]], [sid(2)])
 
+    def test_a_session_file_that_is_a_link_is_not_read_for_the_end(self):
+        # under the lock the file is read again, to see that it is still the dead process's; a link is not read (it could lead
+        # anywhere, or to a pipe that never ends): the session is then left alone, as one that has been resumed is
+        elsewhere = self.tmp / "elsewhere.json"
+        doc = self.write_session(sid(1), pid=self.exited_pid(), pid_start="1")
+        (self.sessions / f"{sid(1)}.json").rename(elsewhere)
+        (self.sessions / f"{sid(1)}.json").symlink_to(elsewhere)
+        self.write_history([line(T0 - 200, "working")], sid(1))
+        self.assertEqual(self.listed(self.doc("sessions")), [])
+        self.assertEqual([l["state"] for l in self.lines_of(sid(1))], ["working"])      # no end written
+        self.assertTrue((self.sessions / f"{sid(1)}.json").is_symlink())               # and nothing deleted
+        self.assertEqual(json.loads(elsewhere.read_text()), doc)
+
     def test_it_is_written_once(self):
         self.write_session(sid(1), pid=self.exited_pid(), pid_start="1")
         self.write_history([line(T0 - 200, "working")], sid(1))

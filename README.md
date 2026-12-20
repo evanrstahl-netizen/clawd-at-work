@@ -172,9 +172,18 @@ project's folder name (cut to 12 characters, and to the width of its Clawd). A C
 | Idle: finished 10 minutes ago or more | Asleep on the couch |
 
 When a session changes state its Clawd walks to the new place, which takes about a second and a half. Several Clawds at
-one place stand side by side, or in a second row, and never on top of each other: at least a third of each one, and of its
-tag, stays uncovered, so it can still be hovered and clicked. Hover over a Clawd to read its detail line, for example
-`Edit · index.md`, and click it to go to that session.
+one place stand side by side, or in a second row. A Clawd is drawn only where at least a third of it, and of its tag, stays
+uncovered by the Clawds in front of it, so it can still be seen, hovered and clicked: when a place is so crowded that there is
+no such spot left, the Clawd is not drawn and is counted in a `+N more` badge (see "Subagents" below), and the session list has
+every session. Hover over a Clawd to read its detail line, for example `Edit · index.md`, and click it to go to that session.
+
+**Subagents.** The detail line, and the place, of the session's own Clawd are the session's own: what a subagent runs
+(`Bash · npm test`) is not shown as what the session is doing. The session goes to the meeting room when it starts subagents and
+stays there until each of them has begun to work, then goes back to its own station, and while it waits for its subagents it
+says `waiting on 2 subagents`. The hook keeps a record of each subagent (its type and what it is doing now); `clawd-status
+sessions` works out the session's place from them (the meeting room only while a subagent is being briefed) and gives the
+widget the session's `agents` ([docs/INTERNALS.md](docs/INTERNALS.md#subagents-and-open-prompts)), from which the office draws
+a Clawd for each subagent (next).
 
 The window shows the time of day on your computer: dawn from 05:30, day from 08:00, dusk from 17:00 and night from 20:00.
 
@@ -208,8 +217,10 @@ what it does). Click a subagent to go to its session and open that row. The sess
 (`3 agents`) on each row, and an opened row lists its agents, one line each under the timeline: the tag in the session's
 accent, the type, what it does, and `needs you` when it asks.
 
-An office holds up to 40 Clawds. Leads come first, then the subagents that wait for you, then the rest; what does not fit
-is counted in a `+N` badge near the door, and the session list always shows every session.
+An office draws up to 40 Clawds. Leads come first, then the subagents that wait for you, then the rest; a Clawd that has no
+spot left where a third of it stays uncovered is left out, a lead only when the leads alone fill the room. What is not drawn
+is counted in a `+N more · see the list` badge near the door (hover over it for how many sessions and subagents), and the
+session list always shows every session.
 
 If your `clawd-status` does not report the agents of a session (an older script), a session's `subagents` count gives that
 many subagents at the meeting table, tagged `a1`, `a2` ... so nothing is lost.
@@ -267,6 +278,19 @@ scrolls in what room is left.
 The list under the office has a row for each session: a dot in the state's colour, the project with the session's chip, the
 account label in its colour, the detail line (and `3 agents` when the session has subagents), and the state with its age (`just now`, `42 s`, `5 m`, `2 h 5 m`, `3 d`). It shows six rows and
 scrolls when there are more (three in compact mode). Sessions that need you come first, then errors, working, finished, ready and idle.
+
+Three notes can stand in front of the detail line, which is then dimmed. They mean that what you see is not just what Claude
+Code's hook reported:
+
+- `inferred: approved`: you approved a Bash command and it is running, so the session shows as working, not waiting.
+- `inferred: interrupted`: a Bash command stopped (Esc) and nothing else is running, so the session shows as idle.
+- `no activity for 12 m`: the session says it is working but has sent no event for that long, and nothing of this turn runs.
+  Its state is not changed, because Claude can write silently for minutes.
+
+The timeline of an opened row records what the hook reported, so it can still show the prompt as waiting while the row says the
+command runs. For the first two notes, the age in the row counts from when the evidence began (the first sight of the command, or the last
+event before the silence), not from the hook's last change of state. How these are worked out, and what they cannot see,
+is in [docs/INTERNALS.md](docs/INTERNALS.md#what-the-process-tree-adds).
 
 Click a row to open it. It then shows three buttons:
 
@@ -551,11 +575,21 @@ open writes its file again at its next event.
 
 ## Known limits
 
-- **`waiting` stays shown while a long command you approved runs.** Claude Code fires no event when you approve, so the
-  state changes at the next event, usually the end of the tool.
-- **An Esc interrupt fires no Stop,** so after one the state can be wrong (`working` or `waiting`) until the next event.
+- **`waiting` stays shown while a long command you approved runs, unless it is a Bash command.** Claude Code fires no
+  event when you approve. For a Bash command `clawd-status` sees its shell start (a child of the Claude Code process whose
+  command is the one in the prompt, all of it) within a second or two and shows the session as `working`
+  (`inferred: approved`). For any other tool (a web fetch, an MCP call, an agent) there is nothing to see, so the session stays
+  `waiting` until the tool ends; Edit and Write end within milliseconds anyway. A command that starts within about two seconds
+  of the prompt (approved at once by another hook) is not seen either. If you interrupt the approved command, the session goes
+  back to `waiting` (the hook's word) until its next event. A parallel command with the same text (blanks folded), or for a long command
+  the same first 60 characters, would pass for it.
+- **An Esc interrupt fires no Stop.** If a Bash command was running, `clawd-status` notices a minute later that its shell is
+  gone and shows the session as `idle` (`inferred: interrupted`). An interrupt at any other time (Claude writing, an MCP
+  call, subagents) leaves nothing to see, so the session keeps showing `working` and is only dimmed with
+  `no activity for 12 m` after 10 minutes (an hour while an MCP call or an agent is in flight).
 - **A subagent that ends without a SubagentStop stays counted for two hours after its last event.** Until then a Stop leaves
-  the session `working` ("waiting on 1 subagent") instead of `done`, and the meeting room stays occupied. The time is only
+  the session `working` ("waiting on 1 subagent") instead of `done`, and the agent stays in the session's `agents` (after 10
+  minutes of silence the row says `no activity for 12 m`). The time is only
   checked when the session sends an event, so a session that goes quiet right after such a Stop keeps showing `working`
   until its next event. Subagents counted without an `agent_id` never expire; a SessionStart (`/clear`, resume) clears them.
 - **A prompt ends at the asking agent's next event, whichever tool that is.** If one agent runs two tool calls at once and
@@ -614,7 +648,9 @@ the session, and it takes about 10 ms. `SessionEnd` deletes the file, after the 
 history.
 
 The widget never reads those files itself. It runs `bin/clawd-status sessions`, which sorts the sessions by urgency, works
-out each station and age, and drops the sessions whose process has gone. The buttons run `bin/clawd-go`,
+out each station and age, drops the sessions whose process has gone, and corrects the two things the hook cannot see (a
+Bash command you approved, a Bash command you interrupted) from the Claude Code process's children, without writing to the
+session files. The buttons run `bin/clawd-go`,
 `bin/clawd-service`, `bin/clawd-new-session` and `bin/clawd-launch`. The widget's logic that does not draw anything is
 plain JavaScript in `package/contents/code/`, so it can be tested with `node`.
 

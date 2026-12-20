@@ -23,7 +23,8 @@ T0 = 1_000_000
 
 KEYS = {
     "session_id", "cwd", "project", "state", "activity", "detail", "since", "turn_started",
-    "subagents", "subagent_ids", "subagent_started", "stop_pending", "waiting_agent", "pid", "pid_start", "host", "konsole", "account",
+    "subagents", "subagent_ids", "subagent_started", "agents", "stop_pending", "waiting_agent", "pid", "pid_start", "host", "konsole",
+    "account",
 }
 OTHER = {"label": "Other", "color": "#c8ced4"}
 
@@ -355,14 +356,19 @@ class Subagents(HookCase):
                 self.assertEqual(anon("SubagentStop", T0 + 7, agent_id=bad)["subagents"], 0)
 
     def test_the_set_is_capped_and_keeps_the_newest(self):
+        def name(i):    # ids of 64 characters, the longest the hook keeps, so that the size below is the worst case for the ids
+            return f"agent-{i:02d}-" + "x" * 55
+
         for i in range(70):
-            s = self.agent("SubagentStart", f"agent-{i:02d}", now=T0 + i)
+            s = self.agent("SubagentStart", name(i), now=T0 + i)
         self.assertEqual(s["subagents"], 64)
-        self.assertEqual(s["subagent_ids"], [f"agent-{i:02d}" for i in range(6, 70)])
-        self.assertLess(self.session_path().stat().st_size, 8192)
+        self.assertEqual(s["subagent_ids"], [name(i) for i in range(6, 70)])
+        # 64 records of 64-character ids: about 16 KB. With every text at its cap (type 64, detail 80) a full file is about 24 KB
+        # (tests/test_hook_agents.py); clawd-status reads up to 64 KB of a file
+        self.assertLess(self.session_path().stat().st_size, 28000)
         # an id that fell off the end is unknown: its stop changes nothing
-        self.assertEqual(self.agent("SubagentStop", "agent-00", now=T0 + 100)["subagents"], 64)
-        self.assertEqual(self.agent("SubagentStop", "agent-69", now=T0 + 101)["subagents"], 63)
+        self.assertEqual(self.agent("SubagentStop", name(0), now=T0 + 100)["subagents"], 64)
+        self.assertEqual(self.agent("SubagentStop", name(69), now=T0 + 101)["subagents"], 63)
 
     def test_a_long_agent_id_is_cut_the_same_way_both_times(self):
         long_id = "x" * 500
@@ -374,7 +380,7 @@ class Subagents(HookCase):
         # the old hook wrote a count and no ids; those subagents' stops arrive as unknown ids and must not leave the count up
         self.sessions.mkdir()
         old = {**json.loads(json.dumps(self.event("PreToolUse_Edit"))), "subagents": 2}
-        del old["subagent_ids"], old["stop_pending"]
+        del old["subagent_ids"], old["stop_pending"], old["agents"]
         self.session_path().write_text(json.dumps(old))
         s = self.agent("SubagentStop", "started-before-the-upgrade", now=T0 + 1)
         self.assertEqual((s["subagents"], s["subagent_ids"], s["stop_pending"]), (0, [], False))
@@ -436,10 +442,12 @@ class Subagents(HookCase):
         self.assertEqual(self.event("PostToolUse", now=T0 + 8, extra={"CLAWD_SUBAGENT_TTL": "007"})["subagents"], 0)
 
     def old_file(self, **change):
-        """The session file as it is now, with fields replaced or (None) removed."""
+        """The session file as the hook of before the records wrote it (ids and times, no `agents`), with fields replaced or
+        (None) removed."""
         doc = {**self.read(), **change}
         for key in [k for k, v in doc.items() if v is None and k in change]:
             del doc[key]
+        del doc["agents"]
         self.session_path().write_text(json.dumps(doc))
 
     def test_ids_without_start_times_start_now(self):
@@ -966,7 +974,10 @@ class StopWithLiveSubagents(HookCase):
         got = json.loads(done.stdout)["sessions"][0]
         for key in ("state", "detail", "subagents", "subagent_ids", "stop_pending"):
             self.assertEqual(got[key], written[key], key)
+        # both subagents are still being briefed, so the lead is in the meeting room; their records are passed on, cleaned
         self.assertEqual((got["state"], got["station"]), ("working", "meeting"))
+        self.assertEqual([(a["id"], a["activity"], a["detail"], a["waiting"]) for a in got["agents"]],
+                         [("a", "brief", "Briefing", False), ("b", "brief", "Briefing", False)])
 
 
 class WaitingAgent(HookCase):
@@ -1038,7 +1049,8 @@ class WaitingAgent(HookCase):
                 self.sibling("PostToolUse", "b", T0 + 11)       # a sibling meanwhile: still waiting
                 s = self.sibling(name, "a", T0 + 12)
                 self.assertEqual((s["state"], s["since"], s["waiting_agent"]), ("working", T0 + 12, None))
-                self.assertEqual(s["detail"], "Read · note1.txt" if name == "PreToolUse" else "Thinking")
+                # the lead is simply working: what the subagent runs is in its record, not in the lead's detail
+                self.assertEqual(s["detail"], "Thinking")
 
     def test_a_subagents_tool_events_do_not_clear_the_leads_prompt(self):
         self.start("a")

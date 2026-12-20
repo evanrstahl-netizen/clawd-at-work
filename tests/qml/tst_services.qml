@@ -129,7 +129,7 @@ Item {
             be.cancelConfirm();
             be.questionGraceMs = 500;
             popup.menuOpen = false;
-            sh("rm -f '" + root.fakeDir + "/sessions.json'");
+            sh("rm -f '" + root.fakeDir + "/sessions.json' '" + root.fakeDir + "/sessions.agents'");
             findChild(be, "sessionsTimer").start();
             setServices(root.running());
         }
@@ -757,6 +757,158 @@ Item {
             compare(tip.contentItem.textFormat, Text.PlainText);
             mouseMove(popup, 5, 5);
             tryVerify(function () { return !tip.visible; }, 5000);
+        }
+
+        // ---- a state clawd-status corrected, or marked as quiet, says so (docs/INTERNALS.md, "what the process tree adds") ----
+
+        function test_a_corrected_or_quiet_session_says_so_in_its_row_and_its_tooltip() {
+            setSessions([
+                session("a", { state: "working", station: "bash", rank: 3, detail: "Running Bash: git push", state_source: "inferred",
+                               hook_state: "waiting", inferred: "approved" }),
+                session("b", { state: "idle", station: "idle", rank: 0, activity: "none", detail: "Bash · sleep 40",
+                               state_source: "inferred", hook_state: "working", inferred: "interrupted" }),
+                session("c", { detail: "Thinking", stale: true, stale_s: 900 }),
+                session("d", { detail: "Read · a.py" }),
+            ]);
+            tryVerify(function () { return be.sessionModel.count === 4; }, 5000);
+            const rows = collectNamed(popup, "rowDetail");
+            compare(rows.length, 4);
+            compare(rows[0].text, "inferred: approved · Running Bash: git push");
+            compare(rows[1].text, "inferred: interrupted · Bash · sleep 40");
+            compare(rows[2].text, "no activity for 15 m · Thinking");
+            compare(rows[3].text, "Read · a.py");
+            // a note dims the line (the shared muted colour); the others keep the secondary one
+            const muted = Qt.color("#a1a9b1"), secondary = Qt.color("#c8ced4");
+            for (let i = 0; i < 3; i++) compare(rows[i].color, muted, "row " + i);
+            compare(rows[3].color, secondary);
+            for (let i = 0; i < 4; i++) compare(rows[i].textFormat, Text.PlainText);
+            // the model keeps the note out of the state itself: the row's state is the corrected one
+            compare(be.sessionModel.get(0).sstate, "working");
+            compare(be.sessionModel.get(1).sstate, "idle");
+            compare(be.sessionModel.get(2).sstate, "working");
+            // and the Clawd's tooltip has the same words
+            const tips = collectNamed(popup, "clawdHit").map(tooltipOf);
+            const texts = tips.map(function (x) { return x ? x.text : ""; });
+            verify(texts.indexOf("inferred: approved · Running Bash: git push") >= 0, "tooltips: " + JSON.stringify(texts));
+            verify(texts.indexOf("no activity for 15 m · Thinking") >= 0, "tooltips: " + JSON.stringify(texts));
+            verify(texts.indexOf("Read · a.py") >= 0, "tooltips: " + JSON.stringify(texts));
+        }
+
+        // ---- the agents of a session (`agents` in `clawd-status sessions`) are Clawds of their own in the office; the row keeps the lead's
+        // own detail. The lead is in the meeting room only while one of them is being briefed ----
+
+        function test_the_agents_of_a_session_are_clawds_and_the_lead_follows_the_briefing() {
+            const agents = [
+                { id: "a", type: "general-purpose", activity: "brief", detail: markup, waiting: false, since: 10 },
+                { id: "b\nb", type: "", activity: "bash", detail: "Bash · npm test", waiting: true, since: 20 },
+                { id: "<c>", type: "Explore", activity: "read", detail: "Read · x", waiting: false, since: 30 },
+            ];
+            setSessions([
+                session("a", { state: "working", station: "meeting", activity: "think", subagents: 3, detail: "Edit · index.md", agents: agents }),
+                session("b", { agents: [] }),
+                session("c"),
+            ]);
+            tryVerify(function () { return be.sessionModel.count === 3; }, 5000);
+            const rows = collectNamed(popup, "rowDetail");
+            compare(rows.length, 3);
+            compare(rows[0].text, "Edit · index.md");           // the lead's own detail: nothing of the agents in it
+            compare(be.sessions[0].agents.length, 3);
+            const poses = function () {
+                const out = {};
+                collectNamed(popup, "clawd").forEach(function (c) { out[c.key] = c.pose; });
+                return out;
+            };
+            tryVerify(function () { return collectNamed(popup, "clawd").length === 6; }, 5000);
+            let at = poses();
+            compare(at["L:a"], "briefing");
+            compare(at["S:a:a"], "ready");                       // being briefed: at the table
+            compare(at["S:a:b%0Ab"] || at["S:a:b\nb"], "waiting");   // it asks: at the door
+            compare(at["S:a:<c>"], "working");
+            // the briefing is over: nobody is being briefed, the lead is at its own station and the agents work
+            setSessions([
+                session("a", { state: "working", station: "write", activity: "write", subagents: 3, detail: "Edit · index.md",
+                               agents: agents.map(function (x) { return Object.assign({}, x, { activity: "write", waiting: false }); }) }),
+                session("b", { agents: [] }),
+                session("c"),
+            ]);
+            tryVerify(function () { return poses()["L:a"] === "working"; }, 5000);
+            at = poses();
+            compare(at["S:a:a"], "working");
+            compare(collectNamed(popup, "clawd").length, 6);
+            compare(collectNamed(popup, "rowDetail")[0].text, "Edit · index.md");
+            // agents of every shape (a list with a null, a number, text; ten thousand entries): the office goes on
+            setSessions([
+                session("a", { agents: "text" }), session("b", { agents: null }), session("c", { agents: [null, 7, "x", {}, { id: 5 }] }),
+                session("d", { agents: [{ id: "x", activity: "dance", detail: 5, type: ["y"], waiting: "yes", since: "never" }] }),
+            ]);
+            tryVerify(function () { return be.sessionModel.count === 4; }, 5000);
+            compare(be.sessionModel.get(0).sid, "a");
+            tryVerify(function () { return collectNamed(popup, "clawd").length >= 4; }, 5000);
+        }
+
+        function test_the_fakes_canned_sessions_with_agents_are_read_and_drawn() {
+            // no sessions.json, but the flag file: tests/fakebin_widget/clawd-status prints its canned document of two sessions
+            put("sessions.agents", "");
+            pollSessionsNow();
+            tryVerify(function () { return be.sessionModel.count === 2; }, 5000);
+            const lead = be.sessions[1];
+            compare(lead.station, "meeting");
+            compare(lead.agents.length, 3);
+            compare(lead.agents[2].activity, "brief");
+            compare(be.sessions[0].agents.length, 0);
+            // two leads and the three subagents of the second
+            tryVerify(function () { return collectNamed(popup, "clawd").length === 5; }, 5000);
+            const by = {};
+            collectNamed(popup, "clawd").forEach(function (c) { by[c.key] = c; });
+            compare(by["L:fake-api-server"].pose, "briefing");
+            compare(by["S:fake-api-server:agent-3"].pose, "ready");
+            compare(by["S:fake-api-server:agent-1"].pose, "working");
+            compare(by["S:fake-api-server:agent-2"].pose, "working");
+            compare(by["L:fake-docs-site"].pose, "working");
+            // the row of the second session says `3 agents`, beside the lead's own detail
+            const counts = collectNamed(popup, "rowAgentCount").filter(function (x) { return x.visible; });
+            compare(counts.length, 1);
+            compare(counts[0].text, "3 agents");
+            sh("rm -f '" + root.fakeDir + "/sessions.agents'");
+        }
+
+        function test_a_note_and_the_count_of_agents_are_both_in_the_row() {
+            const agents = [{ id: "x", type: "Explore", activity: "read", detail: "Read · a.py", waiting: false, since: 10 },
+                            { id: "y", type: "general-purpose", activity: "bash", detail: "Bash · npm test", waiting: false, since: 11 }];
+            setSessions([
+                session("a", { state: "working", station: "bash", activity: "bash", rank: 3, detail: "Running Bash: git push", state_source: "inferred",
+                               hook_state: "waiting", inferred: "approved", subagents: 2, agents: agents }),
+                session("b", { detail: "Thinking", stale: true, stale_s: 900, subagents: 2, agents: agents }),
+            ]);
+            tryVerify(function () { return be.sessionModel.count === 2; }, 5000);
+            const rows = collectNamed(popup, "rowDetail");
+            compare(rows[0].text, "inferred: approved · Running Bash: git push");
+            compare(rows[1].text, "no activity for 15 m · Thinking");
+            const muted = Qt.color("#a1a9b1");
+            compare(rows[0].color, muted);
+            compare(rows[1].color, muted);
+            const counts = collectNamed(popup, "rowAgentCount").filter(function (c) { return c.visible; });
+            compare(counts.length, 2);
+            for (const c of counts) compare(c.text, "2 agents");
+            // the count is beside the detail, in its own column, and the note is not cut by it: the detail is the line that gives way
+            for (let i = 0; i < 2; i++) {
+                const d = rows[i].mapToItem(popup, 0, 0);
+                const c = counts[i].mapToItem(popup, 0, 0);
+                verify(d.x + rows[i].width <= c.x, "the detail ends where the count begins");
+                verify(rows[i].width >= 200, "the detail has " + rows[i].width + " px");
+            }
+            // the Clawd's tooltip keeps the note as well
+            const texts = collectNamed(popup, "clawdHit").map(tooltipOf).map(function (x) { return x ? x.text : ""; });
+            verify(texts.indexOf("inferred: approved · Running Bash: git push") >= 0, JSON.stringify(texts));
+        }
+
+        function test_a_note_goes_away_with_the_next_poll() {
+            setSessions([session("a", { detail: "Thinking", stale: true, stale_s: 900 })]);
+            tryVerify(function () { return be.sessionModel.count === 1; }, 5000);
+            compare(child("rowDetail").text, "no activity for 15 m · Thinking");
+            setSessions([session("a", { detail: "Bash · ls" })]);
+            tryVerify(function () { return child("rowDetail").text === "Bash · ls"; }, 5000);
+            compare(child("rowDetail").color, Qt.color("#c8ced4"));
         }
 
         function test_every_text_in_the_popup_is_plain_text() {
