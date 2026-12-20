@@ -23,7 +23,8 @@ T0 = 1_000_000
 
 KEYS = {
     "session_id", "cwd", "project", "state", "activity", "detail", "since", "turn_started",
-    "subagents", "subagent_ids", "subagent_started", "stop_pending", "waiting_agent", "pid", "pid_start", "host", "konsole", "account",
+    "subagents", "subagent_ids", "subagent_started", "agents", "stop_pending", "waiting_agent", "pid", "pid_start", "host", "konsole",
+    "account",
 }
 OTHER = {"label": "Other", "color": "#c8ced4"}
 
@@ -359,7 +360,7 @@ class Subagents(HookCase):
             s = self.agent("SubagentStart", f"agent-{i:02d}", now=T0 + i)
         self.assertEqual(s["subagents"], 64)
         self.assertEqual(s["subagent_ids"], [f"agent-{i:02d}" for i in range(6, 70)])
-        self.assertLess(self.session_path().stat().st_size, 8192)
+        self.assertLess(self.session_path().stat().st_size, 20000)   # a record each: about 100 bytes, 200 with a long detail
         # an id that fell off the end is unknown: its stop changes nothing
         self.assertEqual(self.agent("SubagentStop", "agent-00", now=T0 + 100)["subagents"], 64)
         self.assertEqual(self.agent("SubagentStop", "agent-69", now=T0 + 101)["subagents"], 63)
@@ -374,7 +375,7 @@ class Subagents(HookCase):
         # the old hook wrote a count and no ids; those subagents' stops arrive as unknown ids and must not leave the count up
         self.sessions.mkdir()
         old = {**json.loads(json.dumps(self.event("PreToolUse_Edit"))), "subagents": 2}
-        del old["subagent_ids"], old["stop_pending"]
+        del old["subagent_ids"], old["stop_pending"], old["agents"]
         self.session_path().write_text(json.dumps(old))
         s = self.agent("SubagentStop", "started-before-the-upgrade", now=T0 + 1)
         self.assertEqual((s["subagents"], s["subagent_ids"], s["stop_pending"]), (0, [], False))
@@ -436,10 +437,12 @@ class Subagents(HookCase):
         self.assertEqual(self.event("PostToolUse", now=T0 + 8, extra={"CLAWD_SUBAGENT_TTL": "007"})["subagents"], 0)
 
     def old_file(self, **change):
-        """The session file as it is now, with fields replaced or (None) removed."""
+        """The session file as the hook of before the records wrote it (ids and times, no `agents`), with fields replaced or
+        (None) removed."""
         doc = {**self.read(), **change}
         for key in [k for k, v in doc.items() if v is None and k in change]:
             del doc[key]
+        del doc["agents"]
         self.session_path().write_text(json.dumps(doc))
 
     def test_ids_without_start_times_start_now(self):
@@ -1038,7 +1041,8 @@ class WaitingAgent(HookCase):
                 self.sibling("PostToolUse", "b", T0 + 11)       # a sibling meanwhile: still waiting
                 s = self.sibling(name, "a", T0 + 12)
                 self.assertEqual((s["state"], s["since"], s["waiting_agent"]), ("working", T0 + 12, None))
-                self.assertEqual(s["detail"], "Read · note1.txt" if name == "PreToolUse" else "Thinking")
+                # the lead is simply working: what the subagent runs is in its record, not in the lead's detail
+                self.assertEqual(s["detail"], "Thinking")
 
     def test_a_subagents_tool_events_do_not_clear_the_leads_prompt(self):
         self.start("a")

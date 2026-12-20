@@ -24,15 +24,22 @@
 # `timeout 600`): the hook never waits for it, and one that is never answered is gone after 10 minutes. Choosing "Go to session" runs clawd-go <session_id>, from the folder
 # of this script or else from PATH.
 #
-# Subagents: SubagentStart and SubagentStop carry the subagent's agent_id, and the file keeps the set of live
-# ids (subagent_ids, at most 64, the newest kept). `subagents` is the set's size. Claude Code can fire
+# Subagents: SubagentStart and SubagentStop carry the subagent's agent_id (and agent_type), and the file keeps one record
+# for each live subagent (`agents`: {id, type, activity, detail, since, started}, at most 64, the newest kept; subagent_ids
+# and subagent_started are written from them, for the previous version of this hook). `subagents` is their number plus the
+# ones counted without an id. A subagent's tool events (PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied,
+# PermissionRequest: they carry its agent_id) change ITS record, with the activity and the detail the lead's own event would
+# have had, and not the lead's activity and detail: the lead's detail is what the lead does. The session is `working` as ever;
+# when such an event is what ends a prompt or wakes a finished session it says `Thinking` (or the wait of a pending Stop)
+# without naming the tool. An event of an agent that is not listed (expired, capped off, its start never seen) brings no record
+# back and names no tool either. Claude Code can fire
 # SubagentStop twice for one agent, so a stop for an id not in the set changes nothing. A payload with no usable
 # agent_id is counted by one up and one down, never below 0. A Stop while subagents run does not end the
 # turn: the session stays `working` and stop_pending is set; the SubagentStop that empties the set then makes
 # the session `done`, as the Stop would have (and sends the notification then). A new prompt, a StopFailure
 # or a new session clears stop_pending.
 #
-# Each id has its start time (subagent_started, parallel to subagent_ids). A subagent that ends without a
+# Each record has its `started` time (also written as subagent_started). A subagent that ends without a
 # SubagentStop would hold the session in `working` for good, so every event drops the ids whose time is more than
 # two hours old (CLAWD_SUBAGENT_TTL, seconds; tests only). The time is renewed by the subagent's own events: a tool
 # event, a PermissionRequest or a repeated SubagentStart that carries its agent_id (in captured payloads: PreToolUse,
@@ -53,6 +60,10 @@
 #
 # A Stop on a session that is already `done` changes nothing (no second notification): the lead's own Stop can
 # follow the SubagentStop that finished its turn.
+#
+# A file written by the previous version (ids and times, no `agents`) is healed on its first event: each id becomes a record
+# that is thinking since its time. History lines are written for changes of the session's state only, never for what a
+# subagent does.
 #
 # Other variables: CLAWD_CONFIG_DIR (default ~/.config/clawd-panel; holds accounts.json),
 # CLAWD_NOW (epoch seconds; tests only, replaces the clock) and CLAWD_SUBAGENT_TTL (seconds a listed subagent
@@ -141,6 +152,12 @@ def activity:
     elif (["Write", "Edit", "MultiEdit", "NotebookEdit"] | index($t)) then "write"
     elif (["WebSearch", "WebFetch"] | index($t)) then "web"
     else "bash" end;
+# what a tool event says: "Edit · sampler.py", and the question of a permission request. The lead's detail and the
+# record of the subagent that ran the tool use the same text.
+def tooldetail: (tool + (arg | if . then " · " + . else "" end)) | cut;
+def askdetail: ("Wants to " + (if tool == "Bash" then "run Bash" else "use " + tool end) + (arg | if . then ": " + . else "" end)) | cut;
+# a time of a record: a number up to now, else $default
+def whenat($default): if type == "number" then (if . > $now then $now else . end) else $default end;
 
 def project($cwd):
   ($cwd | sub("/+$"; "")) as $c
@@ -178,13 +195,24 @@ if type != "object" or .session_id != $sid then empty else
   | ($p.subagents | if type == "number" and . >= 0 then floor else 0 end) as $psubs0
   | ($p.subagent_ids | if type == "array" then . else [] end) as $rids
   | ($p.subagent_started | if type == "array" then . else [] end) as $rtimes
-  # the listed subagents as {id, t}: a start time that is missing, damaged or in the future counts as now
-  | ([ range(0; $rids | length) as $i
-       | select($rids[$i] | type == "string")
-       | {id: $rids[$i][0:64],
-          t: ($rtimes[$i] | if type == "number" then (if . > $now then $now else . end) else $now end)} ] | .[-64:]) as $all
+  # The listed subagents, each as its record {id, type, activity, detail, since, started} (`started` is the time of its
+  # start or of its last event of its own, the one the expiry counts from). A field that is missing, damaged or in the
+  # future is made good. A file with no list of records (the previous hook wrote ids and times only) is healed from its
+  # ids: each is a record that is thinking since its time. The arrays beside the records are written for that hook and
+  # are not read while there are records.
+  | (if ($p.agents | type) == "array" then $p.agents
+     else [range(0; $rids | length) as $i | {id: $rids[$i], started: $rtimes[$i], activity: "think", detail: "Thinking"}] end
+     | [ .[] | select(type == "object" and (.id | type) == "string" and (.id | length) > 0)
+         | (.started | whenat($now)) as $t
+         | {id: .id[0:64],
+            type: ((.type | str | .[0:64]) // ""),
+            activity: (.activity | if . == "brief" or . == "think" or . == "read" or . == "write" or . == "bash" or . == "web" then . else "think" end),
+            detail: ((.detail | str | .[0:80]) // ""),
+            since: (.since | whenat($t)),
+            started: $t} ]
+     | .[-64:]) as $all
   # the ones that started more than $ttl seconds ago are taken to have ended without a SubagentStop
-  | ($all | map(select($now - .t <= $ttl))) as $pp
+  | ($all | map(select($now - .started <= $ttl))) as $pp
   | ([$psubs0 - (($all | length) - ($pp | length)), 0] | max) as $psubs
   | ($p.stop_pending == true) as $ppend
   | agent as $aid
@@ -193,7 +221,12 @@ if type != "object" or .session_id != $sid then empty else
   | (($p.waiting_agent | str) // null) as $pwa
   # the live subagents' times, renewed by their own events (a tool event, a PermissionRequest carries the agent_id)
   | (if $aid != null and $ev != "SubagentStart" and $ev != "SubagentStop"
-     then $pp | map(if .id == $aid then .t = $now else . end) else $pp end) as $pr
+     then $pp | map(if .id == $aid then .started = $now else . end) else $pp end) as $pr
+  # the agent's type, from the event, and the text and activity of the tool event (only the events that use them)
+  | (if $aid != null then ((.agent_type | str | oneline | .[0:64] | select(length > 0)) // "") else "" end) as $atype
+  | ($ev == "PreToolUse" or $ev == "PostToolUse" or $ev == "PostToolUseFailure" or $ev == "PermissionDenied") as $istool
+  | (if $ev == "PreToolUse" then tooldetail elif $ev == "PermissionRequest" then askdetail else null end) as $tdet
+  | (if $ev == "PreToolUse" or $ev == "PermissionRequest" then activity else null end) as $tact
   # An event from another agent than the one whose prompt is open: the prompt is still there. An asker that is a
   # subagent counts only while it is listed (an unlisted one has stopped or expired, and its prompt with it).
   | ($ps == "waiting" and $pwa != null and $pwa != $who
@@ -215,19 +248,23 @@ if type != "object" or .session_id != $sid then empty else
         # auto-compaction fires SessionStart (source "compact") in the middle of a turn: keep it all
         if .source == "compact" and $ps != null then {}
         else {state: "ready", activity: "none", detail: "New session", turn_started: null,
-              subagents: 0, pairs: [], stop_pending: false} end
+              subagents: 0, agents: [], stop_pending: false} end
       elif $ev == "UserPromptSubmit" then
         {state: "working", activity: "think", detail: "Thinking", turn_started: $now, stop_pending: false}
-      elif $other and ($ev == "PreToolUse" or $ev == "PostToolUse" or $ev == "PostToolUseFailure" or $ev == "PermissionDenied") then
+      elif $istool and $other then
         {}   # someone else's tool call: the prompt of the asker is still open
+      elif $istool and $aid != null then
+        # A subagent's tool call (listed or not) is not what the lead is doing: it goes into that agent's record, below, and
+        # the lead keeps its own activity and detail. The session is working, and when this event is what ends a prompt or
+        # wakes a finished session it says so without naming the tool: Thinking, or the wait of a pending Stop.
+        if $ps == "working" then {state: "working"}
+        else {state: "working", activity: "think", detail: (if $ppend and $psubs > 0 then waiting($psubs) else "Thinking" end)} end
       elif $ev == "PreToolUse" then
-        {state: "working", activity: activity, detail: ((tool + (arg | if . then " · " + . else "" end)) | cut)}
-      elif $ev == "PostToolUse" or $ev == "PostToolUseFailure" or $ev == "PermissionDenied" then
+        {state: "working", activity: $tact, detail: $tdet}
+      elif $istool then
         {state: "working", activity: "think", detail: "Thinking"}
       elif $ev == "PermissionRequest" then
-        {state: "waiting", activity: "none", waiting_agent: $who,
-         detail: (("Wants to " + (if tool == "Bash" then "run Bash" else "use " + tool end)
-                   + (arg | if . then ": " + . else "" end)) | cut)}
+        {state: "waiting", activity: "none", waiting_agent: $who, detail: $tdet}
       elif $ev == "Notification" then
         if .notification_type == "permission_prompt" then
           # a PermissionRequest just before it already said what is asked; keep that
@@ -257,13 +294,16 @@ if type != "object" or .session_id != $sid then empty else
                    // "Error") | cut)}
       elif $ev == "SubagentStart" then
         if $aid == null then {subagents: ($psubs + 1)}
-        else # a start for a listed id renews its time
-             (($pp | map(select(.id != $aid))) + [{id: $aid, t: $now}])[-64:] as $np
-             | {pairs: $np, subagents: ($np | length)} end
+        else # a start for a listed id renews its time (and starts its record again, at the end of the list)
+             ($pp | map(select(.id == $aid)) | .[0] // {}) as $old
+             | (($pp | map(select(.id != $aid)))
+                + [{id: $aid, type: (if $atype != "" then $atype else $old.type // "" end), activity: "brief", detail: "Briefing",
+                    since: (if $old.activity == "brief" then $old.since else $now end), started: $now}])[-64:] as $np
+             | {agents: $np, subagents: ($np | length)} end
       elif $ev == "SubagentStop" then
         # an id that is not in the set (a second stop for the same agent) removes nothing
         (if $aid == null then {subagents: ([$psubs - 1, 0] | max)}
-         else ($pp | map(select(.id != $aid))) as $np | {pairs: $np, subagents: ($np | length)} end) as $s
+         else ($pp | map(select(.id != $aid))) as $np | {agents: $np, subagents: ($np | length)} end) as $s
         | if $s.subagents == 0 and $ppend then
             # the last subagent is done and a Stop was waiting for it: the turn ends now, unless the session
             # has moved on (a prompt waiting for you, an error), which stays shown. The asker's own stop ends its prompt.
@@ -273,6 +313,23 @@ if type != "object" or .session_id != $sid then empty else
           else $s end
       else empty end
     ) as $d
+    # The records after this event: the start and the stop of an agent made theirs, and a tool event of a listed agent
+    # changes that agent's record (also while someone else's prompt is open: the agent works on). A tool event of an
+    # agent that is not listed (expired, capped off, or its start was never seen) revives nothing.
+    # What the event says of the agent that sent it: its activity (null: it keeps it) and its detail (null: the same). The
+    # start and the stop of an agent made their lists above; a tool event of a listed agent changes that agent's record
+    # (also while someone else's prompt is open: the agent works on); one of an agent that is not listed (expired, capped off,
+    # or its start was never seen) finds no record and revives nothing.
+    | (if $ev == "PreToolUse" or $ev == "PermissionRequest" then [$tact, $tdet]
+       elif $istool then ["think", "Thinking"]
+       elif $ev == "Notification" and $d.state == "waiting" then [null, $d.detail]
+       else [null, null] end) as $says
+    | (($d.agents // $pr)
+       | map(if .id != $aid then .
+             else (($says[0] // .activity) as $act
+                   | (if .activity == $act then . else .activity = $act | .since = $now end)
+                   | .detail = ($says[1] // .detail)
+                   | (if .type == "" then .type = $atype else . end)) end)) as $agents
     | ($d.state // $ps // "working") as $state
     | ($d.subagents // $psubs) as $count
     | (if $state != "waiting" then null elif $d | has("waiting_agent") then $d.waiting_agent else $pwa end) as $wa
@@ -295,8 +352,10 @@ if type != "object" or .session_id != $sid then empty else
         since: (if $state == $ps and ($p.since | type) == "number" then $p.since else $now end),
         turn_started: (if $d | has("turn_started") then $d.turn_started else $pturn end),
         subagents: $count,
-        subagent_ids: (($d.pairs // $pr) | map(.id)),
-        subagent_started: (($d.pairs // $pr) | map(.t)),
+        # the ids and times of the records are also written as the previous hook wrote them, for a hook that is put back
+        subagent_ids: ($agents | map(.id)),
+        subagent_started: ($agents | map(.started)),
+        agents: $agents,
         # a Stop that waited for subagents that are all gone (expired) is no longer waiting
         stop_pending: $pending,
         waiting_agent: $wa,
