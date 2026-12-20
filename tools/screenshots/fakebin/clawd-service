@@ -1,0 +1,12 @@
+#!/bin/bash
+# Stand-in for bin/clawd-service when the widget is rendered for the README pictures. It starts and stops nothing.
+# The answer for `<action> <target> [--force]` comes from $CLAWD_SHOT_DIR/service/<action>-<target>[-force].out (stdout)
+# and .rc (exit code, default 0); a missing .out prints nothing.
+: "${CLAWD_SHOT_DIR:?}"
+name=$1-$2
+[[ $3 == --force ]] && name+=-force
+dir=$CLAWD_SHOT_DIR/service
+[[ -f $dir/$name.out ]] && cat "$dir/$name.out"
+rc=0
+[[ -f $dir/$name.rc ]] && rc=$(< "$dir/$name.rc")
+exit "$rc"

@@ -1,0 +1,421 @@
+#!/bin/bash
+# clawd-status: the one JSON document the Clawd panel widget polls. Prints one line, exits 0.
+#
+#   clawd-status sessions         every live Claude Code session, most urgent first
+#   clawd-status services [--gpu] the services of services.json and (with --gpu) the GPU
+#
+# sessions: reads $CLAWD_STATE_DIR/sessions/*.json (default state dir: ~/.local/state/clawd-panel), which
+# clawd-hook writes, and prints
+#   {"sessions": [<the file, with state, station, rank and age_s>], "quiet": bool, "most_urgent": state|null,
+#    "waiting": int}
+# sorted by rank (waiting 5, error 4, working 3, done 2, ready 1, idle 0), then by `since` (the session that has been
+# in its state longest first), then by id. A `done` session whose `since` is 600 s or more old is shown as `idle`.
+# `station` is where the office puts the session's Clawd: a working session's activity (think|read|write|bash|web;
+# anything else is think), `meeting` while it has subagents, otherwise its state. age_s is now - since, never below 0.
+# A session whose process is gone (no /proc/<pid>, or field 22 of its stat line differs from pid_start) is dropped
+# and its files are deleted: <sid>.json, .<sid>.lock and notified/<sid>. So are lock files that have no .json and are
+# more than 60 s old. A file that is not a session document (half written, wrong shape) is skipped and left alone.
+# It runs every second, so in the steady state it starts jq and nothing else (stat and rm only when something is
+# pruned): the files are read with builtins and the process check reads /proc with a builtin too.
+# `quiet` is whether $CLAWD_STATE_DIR/quiet exists.
+#
+# services: {"services": [...], "gpu": {...} | null} on one line. The services are the ones listed in
+# ${CLAWD_CONFIG_DIR:-~/.config/clawd-panel}/services.json (see clawd-service and config/services.example.json), in that
+# order, at most 8, each as
+#   {id, name, running, unit, busy, busy_known, has_busy, status, can_start, can_stop, can_open, url, label_running,
+#    label_stopped, start_reason, status_replaces_busy}
+# running      a systemd user unit matching the entry's "unit" glob is active (`systemctl --user list-units`, one call for
+#              all the globs); an entry with no "unit" but a "status_command" is running while that command succeeds
+# unit         the active unit's name (what clawd-service stops), else null
+# busy         while it runs and its "busy_command" prints one non-negative integer (jobs running or queued): that number;
+#              else null. busy_known is true exactly then; has_busy says whether there is a busy_command at all, so that "no
+#              command" and "the command did not answer" differ (clawd-service asks before stopping in the second case)
+# status       the first line of the "status_command" while the service runs (control characters removed, at most 120
+#              characters; "" when there is none). It is untrusted text, shown as plain text
+# can_start    there is a "start" command or a "konsole_profile"; can_stop: there is a "unit" glob; url: the entry's "url";
+#              can_open: there is a valid url or a "url_command" (clawd-service open runs it, never this script)
+# label_running, label_stopped, start_reason: the entry's "labels" and "ask_before_start_reason", one plain line each (40, 40 and 80
+#              characters at most, "" when missing); status_replaces_busy: its "status_replaces_busy_text" is true
+# status cache the entry's "status_cache_seconds" (0 to 3600) keeps the last good status line in $CLAWD_STATE_DIR/cache/<id>.status;
+#              the busy count is never cached
+# Every external command is found through PATH and cut off by `timeout` (busy_command and status_command after
+# $CLAWD_COMMAND_TIMEOUT seconds, default 3; tests lower it), and the ones of different services run at the same time. When one fails
+# the entry gets its false/null values: the command still exits 0. A missing or broken services.json, or an empty list, gives
+# {"services": [], "gpu": ...}. This script makes no network call itself.
+# gpu          one nvidia-smi query; null without --gpu and while the quiet file exists
+#
+# Other variables: CLAWD_NOW (epoch seconds; tests only, replaces the clock) and CLAWD_COMMAND_TIMEOUT (see above).
+
+# fd 3 keeps the real stderr for usage errors; everything else stays silent (the widget reads stdout only)
+exec 3>&2 2>/dev/null
+umask 077
+
+usage() {
+    echo 'usage: clawd-status sessions | clawd-status services [--gpu]' >&3
+    exit 2
+}
+
+state_dir=${CLAWD_STATE_DIR:-$HOME/.local/state/clawd-panel}
+now=${CLAWD_NOW:-$EPOCHSECONDS}
+[[ $now =~ ^[0-9]+$ ]] || now=$EPOCHSECONDS
+now=$((10#$now))
+quiet=false
+[[ -e $state_dir/quiet ]] && quiet=true
+
+# a session id as the hook writes it: it is the file's name, so nothing else is ever opened or deleted
+sid_re='^[A-Za-z0-9_-]{1,128}$'
+
+cmd_sessions() {
+    local dir=$state_dir/sessions
+    local -a args=()
+    local f name content
+
+    shopt -s nullglob
+    for f in "$dir"/*.json; do
+        name=${f##*/}
+        name=${name%.json}
+        [[ $name =~ $sid_re && -f $f ]] || continue   # a folder or a fifo named like a session is not one
+        content=
+        IFS= read -r -N 65536 content < "$f"   # a session file is under 2 KB; a bigger one is not ours
+        [[ -n $content ]] && args+=("$name" "$content")
+    done
+
+    # One jq call checks every file, so a file that does not parse costs nothing more than itself, and prints
+    # one line per session in final order: sid, pid, pid_start ("-" for none), state, the finished record.
+    local program
+    read -r -d '' program <<'JQ'
+def rank: {waiting: 5, error: 4, working: 3, done: 2, ready: 1, idle: 0};
+def station($state; $d):
+  if $state != "working" then $state
+  elif ($d.subagents | type) == "number" and $d.subagents > 0 then "meeting"
+  elif ["think", "read", "write", "bash", "web"] | index($d.activity) then $d.activity
+  else "think" end;
+
+$ARGS.positional as $p
+| [ range(0; $p | length; 2) as $i
+    | $p[$i] as $sid
+    | ($p[$i + 1] | try fromjson catch null) as $d
+    | select(
+        ($d | type) == "object"
+        and $d.session_id == $sid
+        and (($d.state | type) == "string" and (rank | has($d.state)))
+        and ($d.since | type) == "number"
+        and (($d.pid | type) == "number" and $d.pid >= 1 and $d.pid <= 4294967295 and $d.pid == ($d.pid | floor)))
+    | ([$now - ($d.since | floor), 0] | max) as $age
+    | (if $d.state == "done" and $age >= 600 then "idle" else $d.state end) as $state
+    | { sid: $sid, since: $d.since, state: $state, pid: ($d.pid | tostring),
+        start: ($d.pid_start | if type == "string" and test("^[0-9]+$") then . else "-" end),
+        rec: ($d + {state: $state, station: station($state; $d), rank: rank[$state], age_s: $age}) } ]
+| sort_by([-.rec.rank, .since, .sid])
+| .[]
+| [.sid, .pid, .start, .state, (.rec | tojson)]
+| join("\t")
+JQ
+
+    local -a lines=() dead=()
+    local live="" line rest pid start state rec stat nwait=0 first=null count=0
+    if (( ${#args[@]} )); then
+        local out
+        out=$(jq -nr --argjson now "$now" "$program" --args -- "${args[@]}" < /dev/null) || {
+            echo 'clawd-status: jq failed' >&3
+            return 1
+        }
+        mapfile -t lines <<< "$out"
+    fi
+
+    for line in "${lines[@]}"; do
+        [[ -n $line ]] || continue
+        name=${line%%$'\t'*}; rest=${line#*$'\t'}
+        pid=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+        start=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+        state=${rest%%$'\t'*}; rec=${rest#*$'\t'}
+
+        # alive: /proc/<pid>/stat exists and, when the file says when the process started, field 22 is that.
+        # comm (field 2) may hold spaces and parentheses, so the fields are counted after the last ") ".
+        stat=
+        if read -r stat < "/proc/$pid/stat"; then
+            set -f
+            set -- ${stat##*) }
+            set +f
+            [[ $start == - || ${20} == "$start" ]] || stat=
+        fi
+        if [[ -z $stat ]]; then
+            dead+=("$dir/$name.json" "$dir/.$name.lock" "$state_dir/notified/$name")
+            continue
+        fi
+        live+=${live:+,}$rec
+        (( count++ == 0 )) && first=\"$state\"
+        [[ $state == waiting ]] && (( nwait++ ))
+    done
+
+    # a lock file with no session file is what an ignored event leaves behind: more than 60 s old, it goes
+    local -a locks=()
+    for f in "$dir"/.*.lock; do
+        name=${f##*/}
+        name=${name#.}
+        name=${name%.lock}
+        [[ $name =~ $sid_re && ! -e $dir/$name.json ]] && locks+=("$f")
+    done
+    if (( ${#locks[@]} )); then
+        local mtime
+        while read -r mtime f; do
+            [[ $mtime =~ ^[0-9]+$ ]] && (( now - mtime > 60 )) && dead+=("$f")
+        done < <(stat -c '%Y %n' -- "${locks[@]}")
+    fi
+
+    (( ${#dead[@]} )) && rm -f -- "${dead[@]}"
+
+    printf '{"sessions":[%s],"quiet":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$first" "$nwait"
+}
+
+# one probe, cut off after $1 seconds (and killed 1 s later if it ignores that); no stdin
+probe() {
+    local seconds=$1
+    shift
+    timeout -k 1 "$seconds" "$@" < /dev/null
+}
+
+# services.json, read by one jq run that does all of the checking (clawd-service reads the same file the same way): the valid
+# entries, first the count, then per entry id, name, unit, url, konsole_profile and the lists start, busy_command, status_command
+# and ask_before_start_if_running (each a count and then its words), one value per line, which is why a word with a control
+# character in it is dropped. An entry whose id is not [a-z0-9-]+ or repeats an earlier one is ignored, and so is every entry
+# after the eighth. The parsed entries are in the arrays svc_*; a list is its words joined by $'\x1f' (no word can hold one).
+read -r -d '' cfg_program <<'JQ'
+def sane: type == "string" and length > 0 and length <= 4096 and (explode | any(. < 32 or . == 127) | not);
+def tilde: if . == "~" then $home elif startswith("~/") then $home + .[1:] else . end;
+def text($max): if sane and length <= $max then . else "" end;
+def glob: if sane and test("^[A-Za-z0-9:_.@\\\\*?\\[\\]][-A-Za-z0-9:_.@\\\\*?\\[\\]]*$") then . else "" end;
+def web: if sane and test("^https?://[A-Za-z0-9._:\\[\\]-]+(/[^\\s]*)?$") then . else "" end;
+def argv: if type == "array" and length >= 1 and length <= 64 and all(.[]; sane) and (.[0] | startswith("-") | not)
+          then map(tilde) else [] end;
+def idok: type == "string" and length <= 32 and test("^[a-z0-9][a-z0-9-]*$");
+def ids: if type == "array" then [.[] | select(idok)] | .[0:8] else [] end;
+def plain($max): if type == "string" then ((split("\n") | .[0] // "") | explode | map(select(. >= 32 and . != 127)) | .[0:$max] | implode
+                 | if test("^\\s*$") then "" else . end) else "" end;
+def seconds: if type == "number" and . >= 0 and . == floor then (if . > 3600 then 3600 else . end) else 0 end;
+def list($a): ($a | length), $a[];
+(if length == 1 and (.[0] | type) == "object" then .[0] else {} end) as $doc
+| ($doc.services | if type == "array" then . else [] end) as $entries
+| (reduce $entries[] as $e ({seen: {}, out: []};
+     if ($e | type) == "object" and ($e.id | idok) and (.seen[$e.id] | not) and (.out | length) < 8
+     then .seen[$e.id] = true | .out += [$e] else . end) | .out) as $svc
+| ($svc | length),
+  ($svc[] | . as $e | ($e.labels | if type == "object" then . else {} end) as $l
+    | $e.id, (($e.name | text(60)) as $n | if $n == "" then $e.id else $n end), ($e.unit | glob), ($e.url | web), ($e.konsole_profile | text(200)),
+      ($e.status_cache_seconds | seconds), ($l.running | plain(40)), ($l.stopped | plain(40)), ($e.ask_before_start_reason | plain(80)),
+      (if $e.status_replaces_busy_text == true then "1" else "0" end),
+      list($e.start | argv), list($e.busy_command | argv), list($e.status_command | argv), list($e.ask_before_start_if_running | ids),
+      list($e.url_command | argv))
+JQ
+
+# read_services: fills svc_count and svc_id, svc_name, svc_unit, svc_url, svc_profile, svc_cache (seconds), svc_lab_run,
+# svc_lab_stop, svc_reason, svc_repl (1 when the status text replaces the busy text), svc_start, svc_busy, svc_status, svc_ask
+# and svc_urlcmd
+svc_count=0 svc_id=() svc_name=() svc_unit=() svc_url=() svc_profile=() svc_cache=() svc_lab_run=() svc_lab_stop=() svc_reason=()
+svc_repl=() svc_start=() svc_busy=() svc_status=() svc_ask=() svc_urlcmd=()
+read_services() {
+    local file=${CLAWD_CONFIG_DIR:-$HOME/.config/clawd-panel}/services.json out
+    local -a f=()
+    local i j p n k w sep=$'\x1f'
+    [[ -r $file ]] || return 0
+    out=$(jq -sr --arg home "$HOME" "$cfg_program" "$file") || return 0
+    mapfile -t f <<< "$out"
+    [[ ${f[0]} =~ ^[0-9]+$ ]] || return 0
+    n=${f[0]}
+    p=1
+    local -a id=() name=() unit=() url=() profile=() cache=() lab_run=() lab_stop=() reason=() repl=()
+    local -a start=() busy=() status=() ask=() urlcmd=()
+    for (( i = 0; i < n; i++ )); do
+        id[i]=${f[p]} name[i]=${f[p+1]} unit[i]=${f[p+2]} url[i]=${f[p+3]} profile[i]=${f[p+4]} cache[i]=${f[p+5]}
+        lab_run[i]=${f[p+6]} lab_stop[i]=${f[p+7]} reason[i]=${f[p+8]} repl[i]=${f[p+9]}
+        [[ ${cache[i]} =~ ^[0-9]+$ ]] || return 0
+        p=$((p + 10))
+        for k in start busy status ask urlcmd; do
+            [[ ${f[p]} =~ ^[0-9]+$ ]] || return 0
+            w=${f[p]}
+            local -n _list=$k
+            _list[i]=
+            for (( j = 1; j <= w; j++ )); do _list[i]+=${_list[i]:+$sep}${f[p+j]}; done
+            unset -n _list
+            p=$((p + 1 + w))
+        done
+    done
+    (( p == ${#f[@]} )) || return 0
+    svc_count=$n svc_id=("${id[@]}") svc_name=("${name[@]}") svc_unit=("${unit[@]}") svc_url=("${url[@]}")
+    svc_profile=("${profile[@]}") svc_cache=("${cache[@]}") svc_lab_run=("${lab_run[@]}") svc_lab_stop=("${lab_stop[@]}")
+    svc_reason=("${reason[@]}") svc_repl=("${repl[@]}") svc_start=("${start[@]}") svc_busy=("${busy[@]}")
+    svc_status=("${status[@]}") svc_ask=("${ask[@]}") svc_urlcmd=("${urlcmd[@]}")
+}
+
+# the first line of $1, without control characters, at most 120 characters
+one_line() {
+    local l=${1%%$'\n'*}
+    l=${l//[[:cntrl:]]/}
+    printf '%s' "${l:0:120}"
+}
+
+# launch <index> <busy|status> <argv words joined by $'\x1f'>: runs the command now, in the background, cut off by `timeout`;
+# its exit status and first line can be read later from file descriptor ${fds[<kind>$index]} (see collect). Nothing is
+# waited for here, so the commands of all the services run at the same time.
+declare -A fds=()
+launch() {
+    local fd
+    local -a words
+    IFS=$'\x1f' read -r -a words <<< "$3"
+    exec {fd}< <(
+        out=$(timeout -k 1 "$cmd_timeout" "${words[@]}" < /dev/null 2> /dev/null)
+        printf '%d\n%s\n' "$?" "${out%%$'\n'*}"
+    )
+    fds[$2$1]=$fd
+}
+
+# collect <index> <kind>: sets probe_rc and probe_line (rc 1 and an empty line when nothing was launched)
+collect() {
+    local fd=${fds[$2$1]-}
+    probe_rc=1 probe_line=
+    [[ -n $fd ]] || return 0
+    IFS= read -r -u "$fd" probe_rc || probe_rc=1
+    IFS= read -r -u "$fd" probe_line || probe_line=
+    exec {fd}<&-
+    [[ $probe_rc =~ ^[0-9]+$ ]] || probe_rc=1
+    probe_line=$(one_line "$probe_line")
+}
+
+# --- status_cache_seconds: the last good line of a slow status_command, kept in $state_dir/cache/<id>.status ---
+# Three lines: when it was written (epoch seconds), the command it came from (its words joined by $'\x1f', so a changed command
+# throws it away) and the line. cache_get <index> sets cache_value and succeeds only for a file that parses, belongs to this very
+# command, is not from the future and is younger than the entry's status_cache_seconds; anything else (a damaged file, a
+# directory, a stranger) is as good as no file. cache_put <index> <line> writes it whole (temp file, then mv) with this script's
+# umask 077: a folder only the user can enter, a file only the user can read. A failed run is never put here.
+cache_value=
+cache_get() {
+    local f=$state_dir/cache/${svc_id[$1]}.status at key line
+    [[ -f $f && -r $f ]] || return 1
+    { IFS= read -r at && IFS= read -r key && IFS= read -r line; } < "$f" || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] || return 1
+    at=$((10#$at))
+    [[ $key == "${svc_status[$1]}" ]] || return 1
+    (( now >= at && now - at < ${svc_cache[$1]} )) || return 1
+    cache_value=$(one_line "$line")
+}
+cache_put() {
+    local dir=$state_dir/cache tmp=$state_dir/cache/.${svc_id[$1]}.$$.tmp
+    { mkdir -p -- "$dir" && printf '%s\n%s\n%s\n' "$now" "${svc_status[$1]}" "$2" > "$tmp" \
+        && mv -f -- "$tmp" "$dir/${svc_id[$1]}.status"; } || rm -f -- "$tmp"
+}
+
+cmd_services() {
+    local want_gpu=false
+    case $# in
+        0) ;;
+        1) [[ $1 == --gpu ]] || usage; want_gpu=true ;;
+        *) usage ;;
+    esac
+    cmd_timeout=${CLAWD_COMMAND_TIMEOUT:-3}
+    [[ $cmd_timeout =~ ^[0-9]{1,3}$ ]] && (( 10#$cmd_timeout > 0 )) || cmd_timeout=3
+
+    read_services
+
+    # --- which units run: one systemctl call for every pattern, each active unit goes to the first entry it fits ---
+    local i unit rest units
+    local unit_re='^[-A-Za-z0-9:_.@\\]+$'   # what systemd allows; the widget hands the name to `systemctl stop`
+    local -a patterns=() active=()
+    for (( i = 0; i < svc_count; i++ )); do
+        active[i]=
+        [[ -n ${svc_unit[i]} ]] && patterns+=("${svc_unit[i]}")
+    done
+    if (( ${#patterns[@]} )) && units=$(probe 2 systemctl --user list-units --state=active --plain --no-legend "${patterns[@]}"); then
+        while read -r unit rest; do
+            [[ $unit =~ $unit_re ]] || continue
+            for (( i = 0; i < svc_count; i++ )); do
+                # shellcheck disable=SC2053  # the patterns are meant to be globs
+                if [[ -n ${svc_unit[i]} && -z ${active[i]} && $unit == ${svc_unit[i]} ]]; then
+                    active[i]=$unit
+                    break
+                fi
+            done
+        done <<< "$units"
+    fi
+
+    # --- the commands of the entries, all at once: a service with a unit is only asked while its unit is active; one
+    # without a unit runs its status_command as the test of whether it runs, and its busy_command next to it. A status line
+    # that is still fresh in the cache (status_cache_seconds) is used instead of running its command; the busy count never is ---
+    local -a cache_hit=() cache_line=()
+    for (( i = 0; i < svc_count; i++ )); do
+        if [[ -n ${svc_unit[i]} ]]; then
+            [[ -n ${active[i]} ]] || continue
+        else
+            [[ -n ${svc_status[i]} ]] || continue
+        fi
+        [[ -n ${svc_busy[i]} ]] && launch "$i" busy "${svc_busy[i]}"
+        if [[ -n ${svc_status[i]} ]]; then
+            if (( ${svc_cache[i]} > 0 )) && cache_get "$i"; then
+                cache_hit[i]=1 cache_line[i]=$cache_value
+            else
+                launch "$i" status "${svc_status[i]}"
+            fi
+        fi
+    done
+
+    # --- the GPU ---
+    local smi=""
+    if [[ $want_gpu == true && $quiet == false ]]; then
+        smi=$(probe 3 nvidia-smi --query-gpu=power.draw,memory.used,temperature.gpu --format=csv,noheader,nounits) || smi=""
+    fi
+
+    # --- one tab-separated line per entry ---
+    local records="" running busy busy_known has_busy status can_start can_stop can_open replaces b
+    for (( i = 0; i < svc_count; i++ )); do
+        running=false busy= busy_known=false has_busy=false status= can_start=false can_stop=false can_open=false replaces=false
+        [[ -n ${svc_busy[i]} ]] && has_busy=true
+        if [[ -n ${cache_hit[i]-} ]]; then
+            probe_rc=0 probe_line=${cache_line[i]}
+        else
+            collect "$i" status
+            [[ $probe_rc == 0 && -n ${svc_status[i]} ]] && (( ${svc_cache[i]} > 0 )) && cache_put "$i" "$probe_line"
+        fi
+        if [[ -n ${svc_unit[i]} ]]; then
+            [[ -n ${active[i]} ]] && running=true
+            [[ $running == true && $probe_rc == 0 ]] && status=$probe_line
+        elif [[ -n ${svc_status[i]} && $probe_rc == 0 ]]; then
+            running=true
+            status=$probe_line
+        fi
+        if [[ $running == true && $has_busy == true ]]; then
+            collect "$i" busy
+            b=${probe_line//[[:space:]]/}
+            if [[ $probe_rc == 0 && $b =~ ^[0-9]{1,9}$ ]]; then
+                busy=$((10#$b)) busy_known=true
+            fi
+        fi
+        [[ -n ${svc_start[i]} || -n ${svc_profile[i]} ]] && can_start=true
+        [[ -n ${svc_unit[i]} ]] && can_stop=true
+        [[ -n ${svc_url[i]} || -n ${svc_urlcmd[i]} ]] && can_open=true
+        [[ ${svc_repl[i]} == 1 ]] && replaces=true
+        printf -v records '%s%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$records" "${svc_id[i]}" "${svc_name[i]}" \
+            "$running" "${active[i]}" "$busy" "$busy_known" "$has_busy" "$status" "$can_start" "$can_stop" "${svc_url[i]}" "$can_open" \
+            "${svc_lab_run[i]}" "${svc_lab_stop[i]}" "${svc_reason[i]}" "$replaces"
+    done
+
+    jq -cRn --arg smi "$smi" '
+        def gpu:
+          ($smi | split("\n")[0] | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $f
+          | if ($f | length) == 3 and all($f[]; test("^[0-9]+(\\.[0-9]+)?$"))
+            then ($f | map(tonumber)) as $n
+                 | {power_w: ($n[0] | round), mem_gb: (($n[1] / 1024 * 10 | round) / 10), temp_c: $n[2]}
+            else null end;
+        def empty_null: if . == "" then null else . end;
+        { services: [inputs | select(length > 0) | split("\t")
+            | {id: .[0], name: .[1], running: (.[2] == "true"), unit: (.[3] | empty_null),
+               busy: (.[4] | empty_null | if . == null then null else tonumber end), busy_known: (.[5] == "true"),
+               has_busy: (.[6] == "true"), status: .[7], can_start: (.[8] == "true"), can_stop: (.[9] == "true"),
+               can_open: (.[11] == "true"), url: (.[10] | empty_null), label_running: .[12], label_stopped: .[13],
+               start_reason: .[14], status_replaces_busy: (.[15] == "true")}],
+          gpu: (if $smi == "" then null else gpu end) }' <<< "$records"
+}
+
+case $1 in
+    sessions) (( $# == 1 )) || usage; cmd_sessions; exit ;;
+    services) shift; cmd_services "$@"; exit ;;
+    *) usage ;;
+esac

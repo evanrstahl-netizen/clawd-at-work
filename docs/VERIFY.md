@@ -1,0 +1,126 @@
+# What is tested and what is not
+
+For users who want to know how far to trust the widget, and for contributors who want to run or extend the checks. The
+automated tests need no desktop session and never touch your home folder, your Claude Code settings or your running
+services. Everything that needs a real Plasma desktop is listed at the end, under "Not verified on a real desktop".
+
+## Running the tests
+
+```
+python3 -m unittest discover tests     # the scripts in bin/, the installer, and the widget's QML (see below)
+node --test tests/                     # the widget's pure logic
+tests/bench_hook.sh                    # median run time of the hook; it must stay under 20 ms
+tests/bench_status.sh                  # median run time of `clawd-status sessions`
+/usr/lib/qt6/bin/qmllint package/contents/ui/*.qml     # the Qt 6 linter; plain `qmllint` may be Qt 5
+```
+
+The Python suites need `jq`. The QML suite needs Qt 6's `qmltestrunner` and the plasma5support QML module and is
+skipped when they are missing. The number of tests changes with the version, so look at the summary line: it must say `OK`,
+and nothing you expected to run may be skipped.
+
+Every test runs on temporary folders (`HOME`, `CLAWD_STATE_DIR`, `CLAWD_CONFIG_DIR` and `CLAWD_KONSOLE_DIR` all point into
+a temporary folder). `PATH` holds stand-ins for `systemctl`, `systemd-run`, `qdbus6`, `konsole`, `xdg-open`,
+`nvidia-smi` and `notify-send` (`tests/fakebin*`), which log their arguments and start nothing, so no test can
+start a real Konsole, stop a real service or raise a real window. The busy and status commands of the services are small
+scripts the tests write into the temporary folder.
+
+## What the automated tests cover
+
+| Suite | What it checks |
+|---|---|
+| `tests/test_hook.py`, `tests/test_hook_notify.py` | `bin/clawd-hook`: every hook event (payload shapes in `tests/fixtures/`) to the session file, the state machine (subagents, open prompts, a Stop that waits for subagents), the account lookup, awkward input (bad JSON, odd ids, huge payloads, two hooks running at once), and the notifications: when one is sent, the rate limit, the text, that the hook never waits for it |
+| `tests/test_status.py` | `bin/clawd-status`: sort order and stations of sessions, the 10-minute `idle` rule, pruning of dead sessions and stale lock files, what `sessions` starts (only `jq` in the steady state), and `services`: the entries of `services.json` in order (invalid, repeated and ninth entries ignored), which units run, busy counts for every kind of output (an integer, garbage, a failing or hanging command), status lines (extra lines, control characters, HTML, 500 characters), labels and start reasons, the status cache (hit, expiry, a changed command, a failed run, damaged files, the cap, the busy count never cached), a service with only a url and a status command, that the commands of all the services run at the same time and are cut off, the GPU reading, and a missing or broken file |
+| `tests/test_actions.py` | `bin/clawd-go` (the D-Bus calls, the KWin script it writes, every refusal) and `bin/clawd-service` (open, start and stop of the services of `services.json` with their exit codes; the confirmation answers `busy <n>`, `busy unknown` and `running <id>`; that only a unit matching the entry's own pattern is stopped; the exact command line Start runs; an unknown, invalid or ninth id; an address from a `url_command` (first line only, fallback to the `url`, every kind of untrusted output); a `services.json` with awkward characters in it, or none at all) |
+| `tests/test_launch.py`, `tests/test_new_session.py` | `bin/clawd-launch` (the exact `systemd-run` arguments, arguments passed through intact, the caller's folder and umask kept, the fallback without `systemd-run`) and `bin/clawd-new-session` (lists only `Claude · ` profiles, opens only a listed one) |
+| `tests/test_settings_merge.py` | `tools/settings_merge.py`, `install.sh` and `uninstall.sh`: the hook is added beside other hooks, nothing else in `settings.json` changes, a second run changes nothing, backups are made, links are kept, and `services.json` and `accounts.json` are written only when absent |
+| `tests/test_widget_qml.py` | Stages a copy of the widget with fake scripts and runs `tests/qml/tst_*.qml` under `qmltestrunner` on the offscreen platform, with the real `Backend.qml` and `Popup.qml` and real clicks (QtTest `mouseClick`): rows follow the data (a poll never rebuilds a row or takes its keyboard focus; with no services there is no section), the buttons run the right commands, an exit 4 shows the confirmation bar and Cancel declines, Escape declines, the bar goes away when its facts no longer hold, a command that never answers is given up on after 150 s, the poll intervals, the GPU line, the New session menu |
+| `tests/qml/tst_layout.qml` (run by the same test) | The popup's layout, measured on what is drawn: no station label overlaps another or a ceiling lamp, at the system font and at each of Noto Sans, DejaVu Sans, Liberation Sans and Cantarell that is installed; no Clawd's name tag covers a label or another tag in the mock scenes; the header's summary is never cut, even with all five states and the GPU line; every button is the same height and shape; session rows and Services rows share their columns; the office's art stays on whole pixels |
+| `tests/format.test.mjs`, `tests/services.test.mjs`, `tests/theme.test.mjs` | The helpers in `format.mjs` (quoting for `/bin/sh`, ages, the header summary, state names and colours) and `services.mjs` (row texts and buttons for every service state, the GPU line, the poll plan, the `clawd-service` command line, what each exit code means, when a question goes stale), and `theme.mjs` (the shared colours and sizes, and the contrast of every text colour on every surface it is drawn on) |
+| `tests/office.test.mjs` | `office.mjs`: every station's position, crowds (no two Clawds on one spot, every Clawd inside the scene, at least a third of each Clawd's sprite and of its click box stays uncovered), the minis, the sky for every minute of the day |
+| `tests/sprite.test.mjs` | `sprite.mjs` against the design reference's own sprite code (`docs/reference/Clawd.dc.html`), pose by pose and tick by tick |
+
+`tools/extract_office_svg.py` is not a test, but it validates the office drawing (grid size, the window's sky block, nothing
+else touching the window opening) and writes the same bytes on every run.
+
+The QML suite has a guard for something Qt does quietly: a broken binding or a failed callback prints a warning and the
+run still exits 0, so the suite fails on any line that names the widget's files, `Binding loop`, `Unable to assign` or a
+`QWARN`.
+
+## What was checked by hand, and how to repeat it
+
+- **The popup renders.** `python3 tools/make_screenshots.py` renders the real QML offscreen with invented data and writes
+  the pictures in `docs/images/`. Look at them after a change to the widget.
+- **`qmllint`** is clean (command above).
+- **A program started from the widget is out of plasmashell's cgroup.** `bin/clawd-launch sleep 30` was run for real:
+  `cat /proc/<pid>/cgroup` named a `.scope` under `app.slice`, the process was its own session leader, and `kill` by its pid
+  ended it. To check it with a real Konsole, Code or Dolphin, start one from the widget (New session, a service's Start, a
+  row's Open in Code) and run `cat /proc/$(pgrep -n -x konsole)/cgroup` (or `-x code`, `-x dolphin`). The line must name a
+  `.scope` under `app.slice` and must not name `plasma-plasmashell.service`. To see the point of it,
+  `systemctl --user restart plasma-plasmashell`: the new session stays open.
+- **Subagent events carry an `agent_id`**, the basis of the hook's `waiting_agent`. Headless runs with `claude -p` and a
+  logging hook showed that a subagent's `PreToolUse`, `PostToolUse` and `PermissionRequest` carry `agent_id` and
+  `agent_type` and the lead's tool events do not. The captured payloads are `tests/fixtures/*_subagent.json`.
+- **The widget runs inside `plasmawindowed` and polls.** With the package installed under another id in a scratch
+  `XDG_DATA_HOME` and run with `QT_QPA_PLATFORM=offscreen`, the first commands started within a fraction of a second, then
+  sessions were polled every second and `services --gpu` every 5 seconds while the popup was open.
+- **The popup under Plasma's own components.** An early version of the popup (before the Services section) was opened with
+  `plasmawindowed local.clawdpanel` on a live desktop and screenshotted: the header, the office with three Clawds at their
+  stations in their accounts' scarf colours, and the three session rows, as designed. A later attempt in a session with no
+  screen painted only the first frame, so the later versions were checked offscreen.
+- **Idle cost.** With the popup closed, plasmashell's CPU use over a minute was no higher with the widget in the panel than
+  without it (about 0.1 % of one core in both cases). The panel auto-hid during that run and the sessions were all
+  `working`, so it was not the quietest possible case.
+
+## plasmashell caches the QML it has loaded
+
+After the first load, a changed QML file did not take effect when the package was upgraded
+(`kpackagetool6 -t Plasma/Applet --upgrade package`) and the widget was removed and added again: plasmashell keeps running
+the QML it loaded when the widget was first added until it is restarted (`systemctl --user restart plasma-plasmashell`, or
+log out and in). The scripts in `bin/` are not cached: the widget runs them by their path, so a change to one of them is
+live at once.
+
+This also makes "no QML errors in the journal" weak evidence: plasmashell writes little about a widget that works, and
+nothing showed that it would log a QML warning from this one. The offscreen runs and `plasmawindowed` (which loads the
+files fresh each time) printed none.
+
+## Not verified on a real desktop
+
+These were not checked, because they need a real panel, a real prompt or a real program, and starting those from a test
+would act on a real desktop. Please look at them, and report what you see.
+
+- **The popup opened from the panel icon:** Plasma's own popup frame around the 852 px card, its position, and that its
+  height follows the content. The same content was checked in a plain window only.
+- **The panel icon itself:** its size (`floor(height / 16)` whole pixels of the panel's height), the hover and open
+  highlight, the badge. It was only rendered offscreen, at 44 and 60 px panel heights.
+- **The panel showing itself on a permission prompt** and hiding again after the session moves on
+  (`Plasmoid.status = NeedsAttentionStatus` while a session waits). This needs a real prompt and an auto-hiding panel.
+- **Go to session on a real window:** a click on a Clawd or on Go to session taking you to the Konsole tab and raising its
+  window. The QML side and `clawd-go`'s D-Bus calls and failure lines are tested against fakes; the success path would have
+  raised real windows, so it was not run. The same goes for the KWin script that raises the window, and for several Konsole
+  windows (it may raise the wrong one).
+- **Real notifications:** the tests use a fake `notify-send`. How a notification looks, and its "Go to session" action, on a
+  real desktop were not part of these checks.
+- **Open in Code and Open folder** really starting Code and Dolphin (through `bin/clawd-launch`).
+- **New session opening a real Konsole.** Not run: it would start a Claude session. Also not verified:
+  `konsole --new-tab --profile "<file name without .profile>"` opens a tab in a running Konsole only when Konsole's "Run all
+  Konsole windows in a single process" option is on (it is off by default: then it opens a window), and that a Konsole
+  started through `bin/clawd-launch` is out of plasmashell's cgroup (the check is above).
+- **Stop and Start of a real service** through the widget, end to end (the services in the tests and in the pictures are
+  invented, run against stand-in `systemctl` and `konsole`), and the `busy unknown` question with a real busy command that
+  hangs; it is covered by the fake-backed tests only.
+- **The Clawd's tooltip** is a standalone `ToolTip` with a plain `Text` in it; its look under Plasma's style (colours,
+  background) was not seen on screen, only that it shows on hover offscreen and holds literal text.
+- **Walking and the hover tooltip:** the animation was measured offscreen, not watched on a desktop.
+- **The Quiet button in the real popup** (it writes or removes `~/.local/state/clawd-panel/quiet`): tested only against a
+  scratch state folder.
+- **Keyboard focus rings and the arrow keys in the New session menu** were tested by property (`activeFocus`), not seen.
+- **The popup's height:** the confirmation bar's place is always there, so the popup is that much taller than it would be
+  without it. Not seen in a real panel.
+- **Fonts:** the pictures in `docs/images/` use Noto Sans. Under another font the labels in the office, which are placed by
+  hand, may be a little wider or narrower than there.
+- **Interactive prompts of a subagent.** The `PermissionRequest` capture is from `claude -p`, where a prompt is denied at
+  once. The order of events in a real interactive prompt, and whether `idle_prompt` fires while one is open, was not
+  captured. The hook does not depend on either.
+- **X11.** The widget was written and checked on Wayland.
+- **Agent teams.** The meeting room counts subagents only; the events of a real agent team were never captured (see
+  [INTERNALS.md](INTERNALS.md)).

@@ -1,0 +1,35 @@
+#!/bin/bash
+# Stand-in for qdbus6 in tests (PATH starts with tests/fakebin_actions): never talks to D-Bus.
+# Appends {cmd, args, cwd} as one JSON line to $FAKE_ACTIONS_LOG, then answers from $FAKE_QDBUS_REPLIES, a JSON array of
+#   {"match": [argv prefix...], "out": "text printed", "rc": exit code (default 0), "exact": bool, "call": n}
+# The first rule whose "match" is a prefix of this call's argv wins ("exact": the whole argv must equal it); with "call" it
+# applies only to the n-th call (1-based) that has that prefix. No rule: print nothing and exit 1, as qdbus6 does when the service or object does not exist.
+#   FAKE_QDBUS_HANG        replace this process with `sleep` for that many seconds (after logging)
+#   FAKE_QDBUS_SAVE_DIR    a loadScript call copies the script file it was given to <dir>/script-<n>.js
+: "${FAKE_ACTIONS_LOG:?}"
+jq -cn --arg cmd qdbus6 --arg cwd "$PWD" '{cmd: $cmd, args: $ARGS.positional, cwd: $cwd}' --args -- "$@" >> "$FAKE_ACTIONS_LOG"
+if [[ -n $FAKE_QDBUS_SAVE_DIR && $3 == *.loadScript && -f $4 ]]; then
+    n=$(find "$FAKE_QDBUS_SAVE_DIR" -maxdepth 1 -name 'script-*.js' | wc -l)
+    cp -- "$4" "$FAKE_QDBUS_SAVE_DIR/script-$((n + 1)).js"
+fi
+[[ -z $FAKE_QDBUS_HANG ]] || exec sleep "$FAKE_QDBUS_HANG"
+default() {
+    case $3 in
+        *.setCurrentSession | *.start) exit 0 ;;
+        *.unloadScript) echo true; exit 0 ;;
+    esac
+    exit 1
+}
+[[ -n $FAKE_QDBUS_REPLIES ]] || default "$@"
+rule=$(jq -c --slurpfile log "$FAKE_ACTIONS_LOG" '
+    $ARGS.positional as $a
+    | [ $log[] | select(.cmd == "qdbus6") | .args ] as $calls
+    | [ .[]
+        | . as $r
+        | ($r.match | length) as $len
+        | select(if $r.exact then $a == $r.match else $a[0:$len] == $r.match end)
+        | select(($r | has("call") | not) or ($r.call == ([ $calls[] | select(.[0:$len] == $r.match) ] | length))) ]
+    | (first // null)' --args -- "$@" <<< "$FAKE_QDBUS_REPLIES") || exit 1
+[[ $rule != null ]] || default "$@"
+printf '%s' "$(jq -j '.out // ""' <<< "$rule")"
+exit "$(jq -r '.rc // 0' <<< "$rule")"

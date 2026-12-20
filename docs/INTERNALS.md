@@ -1,0 +1,390 @@
+# Internals
+
+The reference material behind the [README](../README.md): what the hook writes, how events turn into states, how the
+status script and the widget read it, and the details of the buttons that start programs. You do not need any of this to
+use the widget. It is here for when something looks wrong, or when you want to change the code.
+
+Contents: [the hook](#the-hook), [the session file](#the-session-file), [events and states](#events-and-states),
+[subagents and open prompts](#subagents-and-open-prompts), [what clawd-status adds](#what-clawd-status-sessions-adds),
+[Go to session](#go-to-session), [Services](#services), [New session](#new-session),
+[Programs the widget starts](#programs-the-widget-starts), [Agent teams](#agent-teams-and-the-meeting-room),
+[The office drawing](#the-office-drawing).
+
+## The hook
+
+`bin/clawd-hook` reads one hook event from Claude Code on stdin and writes one file per session, through a temporary file
+and a rename. It always exits 0 and prints nothing, because the output of some hook events goes back into the session. It
+makes no network call. A run takes about 10 ms (`tests/bench_hook.sh` prints the median; the limit is 20 ms). Events of one
+session are serialised with a lock, so two hooks that overlap do not undo each other. `SessionEnd` deletes the file.
+
+The hook is registered for these 13 events: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure,
+PermissionRequest, PermissionDenied, Notification, SubagentStart, SubagentStop, Stop, StopFailure and SessionEnd.
+
+The tool commands in `detail` are untrusted text. The hook folds control characters out of them, cuts them to 80 characters
+and escapes them for notifications. They are still your commands in a file: the state folder is owner-only.
+
+## The session file
+
+`~/.local/state/clawd-panel/sessions/<session_id>.json`, one line of JSON, mode 0600. For example:
+
+```json
+{"session_id":"0d2f…","cwd":"/home/user/projects/demo","project":"demo","state":"working","activity":"write",
+ "detail":"Edit · sampler.py","since":1797700000,"turn_started":1797699950,"subagents":0,
+ "subagent_ids":[],"subagent_started":[],"stop_pending":false,"waiting_agent":null,"pid":12345,"pid_start":"75653800","host":"konsole",
+ "konsole":{"service":"org.kde.konsole-4242","window":"/Windows/1","session":"/Sessions/3"},
+ "account":{"label":"Personal","color":"#ffe08a"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `session_id` | Claude Code's id. It is also the file name, and it is limited to `A-Z a-z 0-9 _ -` |
+| `cwd`, `project` | The working folder, and its last part (`Home` for your home folder) |
+| `state` | `ready`, `working`, `waiting`, `done` or `error` (see below) |
+| `activity` | `think`, `read`, `write`, `bash` or `web` while working; `none` otherwise |
+| `detail` | One line, at most 80 characters: `Edit · sampler.py`, `Wants to run Bash: git push`, `Finished · 4 m 12 s` |
+| `since` | Epoch seconds when `state` last changed |
+| `turn_started` | Epoch seconds of the last prompt, or `null` |
+| `subagents` | Subagents running now: the size of `subagent_ids` |
+| `subagent_ids` | The `agent_id`s of the running subagents, oldest first, at most 64 (the newest are kept). SubagentStart adds its id, SubagentStop removes it, and a stop for an id that is not in the list changes nothing. An id whose time is more than two hours old is dropped by the session's next event (see below). A payload without an `agent_id` is counted instead: `subagents` goes up or down by one, never below 0, and this list is left as it is |
+| `subagent_started` | Epoch seconds of each of those subagents' start or last event, in the same order: a subagent's own tool events and permission requests (they carry its `agent_id`) renew it |
+| `stop_pending` | `true` after a Stop that fired while subagents were running: the turn is not over yet (see below) |
+| `waiting_agent` | While `state` is `waiting`: the `agent_id` of the subagent whose prompt is open, or `""` when the lead asked. `null` in every other state, and in files that have no such field (see below) |
+| `pid`, `pid_start` | The Claude Code process, and field 22 of its `/proc/<pid>/stat`. Together they tell a live session from a recycled pid |
+| `host` | `konsole`, `code` (VS Code), `desktop` (the Claude app) or `other` |
+| `konsole` | `service`, `window` and `session` from Konsole's `KONSOLE_DBUS_*` variables, for `host` `konsole`; otherwise `null` |
+| `account` | `label` and `color` from `accounts.json` |
+
+## Events and states
+
+| Event | State | Detail |
+|---|---|---|
+| SessionStart | `ready` | New session (a compaction in the middle of a turn keeps everything) |
+| UserPromptSubmit | `working` | Thinking |
+| PreToolUse | `working` | the tool and its main argument; `activity` is `read`, `write`, `web`, or `bash` for any other tool. While a prompt of another agent is open (below) it changes nothing |
+| PostToolUse, PostToolUseFailure, PermissionDenied | `working` | Thinking. Same exception |
+| PermissionRequest, Notification `permission_prompt` | `waiting` | Wants to run Bash: … (`waiting_agent` says who asked) |
+| Notification `elicitation_dialog` | `waiting` | Has a question for you |
+| Notification `idle_prompt` | `done` | Waiting for your reply. It never changes a session that is `waiting`, and never ends a Stop that is waiting for subagents that still run (`stop_pending`, with subagents still listed): in both cases it changes nothing |
+| Stop | `done` | Finished · and the turn's length. With subagents still running it stays `working` with the detail `waiting on 2 subagents` (the number follows the live count) and sets `stop_pending`. A Stop on a session that is already `done` changes nothing, and sends no second notification |
+| StopFailure | `error` | the error, short |
+| SubagentStart, SubagentStop | unchanged | only `subagents` and `subagent_ids` change. The SubagentStop that empties the list while `stop_pending` is set makes the session `done`, as the Stop would have (and sends the notification then). The SubagentStop of the subagent whose prompt is open ends that prompt: `working`, or `done` when it was the last one a Stop waited for |
+| SessionEnd | | the file is deleted |
+
+Which tool gives which `activity`: Read, Grep, Glob and NotebookRead give `read`; Write, Edit, MultiEdit and NotebookEdit
+give `write`; WebSearch and WebFetch give `web`; every other tool (Bash, the agent tools, MCP tools) gives `bash`. The
+main argument in the detail is the command, else the file name (last part of the path), else the pattern, query, URL or
+description.
+
+## Subagents and open prompts
+
+Claude Code can end the lead's turn (Stop) while its subagents still run, and can fire SubagentStop twice for one subagent
+(in a test run the second time with `stop_hook_active` true). So the hook keeps the ids of the running subagents and does
+not let a Stop end the turn while there are any. A new prompt, a StopFailure or a new session clears `stop_pending`. A
+session that is `waiting` for you (the lead's own question) or in `error` when the last subagent stops stays that way.
+While the wait lasts, the detail `waiting on N subagents` follows the count as subagents start and stop; the detail of any
+other event (a tool, a prompt) replaces it, and if the wait ends without a SubagentStop finishing it, the detail reads
+`Thinking`.
+
+**Whose prompt it is.** Subagents run in the lead's session: their tool events carry the lead's `session_id`, and also
+their own `agent_id` (the lead's events have none; in captured runs a subagent's PreToolUse, PostToolUse and
+PermissionRequest all carry it). So while a prompt is open (`waiting`), a tool event from any other agent than the one that
+asked leaves it as it is, and a busy sibling cannot hide the question. The asker's own next event clears it (a tool event
+or its SubagentStop), and so do a new prompt, a StopFailure, a new session, and the lead's Stop when the lead asked (or the
+asker is no longer in `subagent_ids`). A lead's Stop while a listed subagent's prompt is open only sets `stop_pending`. A
+file with no `waiting_agent`, or whose asker is not listed, is cleared by any event.
+
+What this cannot tell apart: a PermissionRequest names no `tool_use_id`, so if one agent runs two tool calls at once and
+one of them asks, the other's PostToolUse clears the prompt although it is still open. Only events of *other* agents are
+told apart from the asker's. Two prompts open at once are tracked as one, the latest. A prompt you dismiss with Esc fires no
+event, so it stays shown until the next one; an `idle_prompt` does not end a `waiting` state. Whether Claude Code fires
+`idle_prompt` while a prompt is open was not captured, and the hook is built to be right either way.
+
+**Subagents that never stop.** A subagent that ends without a SubagentStop (an interrupted one) would hold the session in
+`working` for good, so every event drops the subagents whose time is more than two hours old; a subagent that keeps working
+renews its time with every tool event. If that empties the list, a pending Stop is over: a SubagentStop makes the session
+`done` as above, and any other event (a tool, a prompt) simply ends the wait, because the session is evidently working.
+
+The two hours are only checked when the session sends an event. A session that goes quiet right after such a Stop keeps
+showing `working` until its next event; a new prompt clears the wait, but the id stays listed until the two hours are up.
+Subagents counted without an `agent_id` have no start time and never expire; a SessionStart (`/clear`, resume) clears them.
+
+## What clawd-status sessions adds
+
+`bin/clawd-status sessions` is what the widget polls. It prints one line:
+
+```json
+{"sessions":[…],"quiet":false,"most_urgent":"waiting","waiting":1}
+```
+
+Each session is its file plus:
+
+- `station`: where the office puts it. A working session's `activity`, or `meeting` while `subagents` is above 0;
+  otherwise the state (`waiting`, `done`, `error`, `ready`, `idle`).
+- `rank` and the order: `waiting` 5, `error` 4, `working` 3, `done` 2, `ready` 1, `idle` 0; within a rank the session that
+  has been in its state longest comes first.
+- `state` becomes `idle` when a session has been `done` for 10 minutes, counted from `since`, the last change of state.
+  The hook does not know this; only `clawd-status` does.
+- `age_s`: seconds since `since`.
+
+Sessions whose process is gone are dropped, and their files are deleted. A file that is not a session (half written, wrong
+shape) is skipped and left alone. `quiet` says whether the quiet file exists.
+
+`bin/clawd-status services [--gpu]` prints one line with the keys `services` (a list, one entry per service of
+`services.json`) and `gpu` (see [Services](#services)). Every probe has a time limit and gives empty values when it fails,
+so the command still exits 0.
+
+## Go to session
+
+Clicking a Clawd, pressing Go to session in an opened row, or choosing a notification's "Go to session" action runs
+`bin/clawd-go <session_id>`. (A click on the row itself only opens it.)
+
+1. It asks the session's Konsole, over D-Bus, for the window's session list, and selects the tab with
+   `setCurrentSession`. If the tab is in another window of the same Konsole, it finds that one.
+2. A Wayland client cannot raise its own window, so it loads a short KWin script over D-Bus, runs it to raise the
+   Konsole window with that process id, and unloads it again.
+
+With several Konsole windows it may raise the wrong one. For sessions in VS Code or the Claude app it raises the window
+with that class. For `other` there is nowhere to go. The error lines the widget shows are `unknown session`, `tab closed`,
+`Konsole not running` and the like. Nothing is raised unless the tab is found, so a closed tab never focuses another
+window.
+
+## Services
+
+The services are whatever `services.json` lists; no script and no QML file knows one by name. The data is
+`bin/clawd-status services [--gpu]`; the buttons run `bin/clawd-service open|start|stop <id>`.
+
+### services.json
+
+`${CLAWD_CONFIG_DIR:-~/.config/clawd-panel}/services.json`: an object with a `services` list, read by `clawd-status` and
+`clawd-service` with `jq`, on every call (an edit takes effect at the next poll or click). `install.sh` copies
+`config/services.example.json` there when there is none and never overwrites a file.
+
+| Key | Type | Read by | Meaning |
+|---|---|---|---|
+| `id` | string, `[a-z0-9][a-z0-9-]*`, at most 32 | both | What the scripts take as the target; unique |
+| `name` | string, at most 60 | `clawd-status` | The row's title (the id when missing) |
+| `unit` | string | both | Glob for the systemd user unit name: running, and what Stop stops |
+| `start` | list of strings | `clawd-service start` | The program and its arguments, run in a new Konsole tab: `konsole --new-tab -e <start...>` |
+| `konsole_profile` | string | `clawd-service start` | A Konsole profile name; when `$CLAWD_KONSOLE_DIR/<name>.profile` exists (default folder `~/.local/share/konsole`), the tab is `konsole --new-tab --profile <name>` instead of `start`. A name with a `/` or a leading `-` is ignored |
+| `url` | string | `clawd-service open`, `clawd-status` | `http://` or `https://` address; Open goes to it (the fallback when `url_command` gives none) |
+| `url_command` | list of strings | `clawd-service open` | Prints the address to open; run by `open` only, never while polling |
+| `busy_command` | list of strings | `clawd-status` | Prints one non-negative integer: the jobs running or queued; run while the service runs |
+| `status_command` | list of strings | `clawd-status` | Prints one line of status text; run while the service runs, or, with no `unit`, to tell whether it runs at all |
+| `status_cache_seconds` | integer 0 to 3600 | `clawd-status` | Reuse the last good status line for that long (see below); anything else is 0 |
+| `labels` | object `{running, stopped}` | `clawd-status` | One plain line (at most 40 characters) replacing the words Running and Stopped in the row text |
+| `status_replaces_busy_text` | `true` | `clawd-status` | The status line takes the busy count's place in the row text |
+| `ask_before_start_if_running` | list of ids | `clawd-service start` | Starting this service while one of those runs asks first (at most 8 ids) |
+| `ask_before_start_reason` | string | `clawd-status` | One plain line (at most 80 characters) the widget adds to the start question; `clawd-service` still prints only `running <id>` |
+
+The values are data. Both scripts read the file with one `jq` run that checks every value and prints one per line, and
+nothing is ever `eval`ed or put through a shell: a `start` item reaches Konsole as one argument, whatever characters it
+holds. Only a leading `~/` (or a lone `~`) in the lists of words is expanded, to `$HOME`. A value counts as not set when it
+has the wrong type, is longer than 4096 characters or holds a control character (so no item can hold a line break), when a
+list is empty, longer than 64 items or begins with an item that starts with `-`, and when a `unit` pattern contains anything
+but letters, digits and the characters `- : _ . @ \ * ? [ ]` (or starts with `-`). An entry whose `id` is not valid, or is the
+id of an earlier entry, is ignored, and so is every entry after the eighth valid one. A file that is missing, unreadable, not
+JSON, or not a single JSON object counts as an empty one: no services.
+
+### clawd-status services
+
+```json
+{"services": [{"id": "render", "name": "Render server", "running": true, "unit": "render-server-1.service", "busy": 3,
+               "busy_known": true, "has_busy": true, "status": "", "can_start": true, "can_stop": true, "can_open": true,
+               "url": "http://127.0.0.1:8000", "label_running": "", "label_stopped": "", "start_reason": "",
+               "status_replaces_busy": false}], "gpu": null}
+```
+
+- **running:** a unit matching the entry's `unit` is active (one `systemctl --user list-units` call for all the patterns; a
+  unit goes to the first entry whose pattern it fits). Without a `unit`, the entry runs while its `status_command` exits 0.
+  `unit` is the active unit's name (what `clawd-service stop` stops), else `null`.
+- **busy:** the count from the `busy_command` while the service runs, else `null`. `busy_known` is true exactly when there is
+  a count; `has_busy` says whether there is a command at all, so "no command" (Stop never asks) differs from "the command
+  gave no answer" (Stop asks `busy unknown`). Anything but the first line being an integer of at most 9 digits, with exit 0, is
+  no answer.
+- **status:** the first line of the `status_command` while the service runs, control characters removed, at most 120
+  characters, `""` when there is none. It is untrusted text; the widget shows it as plain text.
+- **can_start / can_stop / can_open / url:** there is a `start` or a profile / a `unit` / a valid `url` or a `url_command` (`can_open`) /
+  the entry's own `url` (null when it has none; the address command is run by `clawd-service open`, not here).
+- **label_running / label_stopped / start_reason:** the entry's `labels` and `ask_before_start_reason`, each one line, control
+  characters removed, cut to 40 / 40 / 80 characters, `""` when missing or blank. **status_replaces_busy** is true only for `true`.
+- **status cache:** with `status_cache_seconds` above 0, the first successful run of the `status_command` is written to
+  `$CLAWD_STATE_DIR/cache/<id>.status` (a temp file and `mv`, so mode 600 in a folder of mode 700) as three lines: the epoch
+  seconds, the command (its words joined by byte 0x1f) and the line. Later polls use the line while the file parses, holds
+  this very command, is not from the future and is younger than the seconds (at most 3600); then the command is not run.
+  A failed run is never written, so the kept line is not replaced by a failure, and when it has expired the failure shows as
+  no status (and, for a service with no `unit`, as not running). A damaged file or a directory in its place is ignored. The
+  busy count is never cached: a stale count would weaken the question that guards Stop.
+- Every command of every service is started at once and cut off by `timeout` after `$CLAWD_COMMAND_TIMEOUT` seconds (default
+  3; tests lower it) plus a 1 s grace, so a hung command costs one timeout, not one per service, and the whole run stays
+  well under the 20 s `clawd-service` gives it (a test reads both scripts and checks the sum).
+- The script makes no network call. A busy or status command might.
+
+### clawd-service
+
+| Action | What it does | Not possible |
+|---|---|---|
+| `open <id>` | `xdg-open <address>`: what the `url_command` prints (first line, run with a time limit of `$CLAWD_COMMAND_TIMEOUT`, default 3 s), else the `url` | no address: exit 3, `no address configured, edit <the file>` (or `the address command gave no address` when there is a command and no `url`); a first line that is not an `http(s)://` address of at most 2048 characters without blanks or control characters (blanks around it are ignored): exit 3, `the address command printed no web address`, and nothing is opened, even when there is a `url` (it is the fallback for a command that fails, hangs or prints nothing, not for a wrong answer) |
+| `start <id>` | `konsole --new-tab -e <start...>` (or the profile), through `bin/clawd-launch` | no `start` and no installed profile: exit 3, `no start command configured, edit <the file>`; the program is missing: `start command not found: <program>`; the service runs: `already running` |
+| `stop <id>` | `systemctl --user stop <the unit clawd-status reports>`, only when it matches the entry's own `unit` | not running: `not running`; no `unit`: `no unit pattern configured, edit <the file>`; the unit does not match: `not stopping a unit that is not one of the service's own` |
+
+An id that is not `[a-z0-9][a-z0-9-]*` (at most 32) is a usage error (exit 2); a valid id that is not in the file is exit 3,
+`unknown service`. The script re-reads the state itself (it asks the `clawd-status` beside it) and re-reads the file, so what
+the widget showed a moment ago does not decide anything.
+
+| Exit | Stdout | When |
+|---|---|---|
+| 0 | | done |
+| 2 | | usage: one `usage:` line on stderr |
+| 3 | | cannot: one line on stderr says why |
+| 4 | `busy <n>` | `stop` without `--force` while the entry has a `busy_command` and it says `<n>` > 0 |
+| 4 | `busy unknown` | `stop` without `--force` while the entry has a `busy_command` that fails, times out or prints anything but an integer |
+| 4 | `running <id>` | `start` without `--force` while a service listed in `ask_before_start_if_running` runs (the first listed one that runs) |
+
+`--force` passes the exit-4 checks; it does not start something that is already running. A service with no `busy_command`
+is stopped without asking. A unit pattern that matches unrelated units is the user's to answer for: the scripts only
+refuse to stop a unit that does not match the entry's own pattern.
+
+| Not set | `clawd-service` | `clawd-status services` |
+|---|---|---|
+| `start` and no installed `konsole_profile` | `start` exits 3 | `can_start` false |
+| `unit` | `stop` exits 3 | `running` from the status command, or false; `can_stop` false |
+| `url` (and no `url_command`) | `open` exits 3 | `url` null, `can_open` false |
+| `url_command` | | `can_open` false unless there is a `url` |
+| `busy_command` | `stop` never asks | `has_busy` false |
+| `status_command` | | `status` empty |
+| `labels`, `ask_before_start_reason` | | the label and reason fields are `""`: the widget uses Running, Stopped and the plain question |
+| no valid services at all | every id is `unknown service` | `{"services": [], ...}`; the widget shows no Services section |
+
+The file name in those messages is shown with `~` for the home folder when it is under it. The widget shows the first line
+of stderr in its error strip, so what is not configured is visible there.
+
+### What the rows say and do
+
+| Status text | When |
+|---|---|
+| `Stopped` | not running |
+| `Running` | running, no busy command, no status text |
+| `Running · 3 jobs`, `Running · 1 job`, `Running · idle` | running with a busy command that printed 3, 1, 0 |
+| `Running · queue unknown` | running with a busy command that gave no count (never `idle`) |
+| `Running · <status line>`, `Running · 3 jobs · <status line>` | running with a status command (after the count, when there is both; with `status_replaces_busy_text` the line alone, and the count again when there is no line) |
+| the same with other first words | an entry's `labels` replace `Running` and `Stopped` |
+
+Open shows while the service runs and has an address (`can_open`); Stop while it runs and has a `unit` (`can_stop`); Start while it is
+stopped and `can_start`. If a poll fails, the services seen before show `Can't read the service state` and have no buttons,
+so a button never acts on a guess. Before the first answer, and when there are no services, there is no Services section.
+
+The rows are a `ListModel` in `Backend.qml` that is updated in place by id (insert, move, set what changed, remove), so a poll
+that changes a text never rebuilds a row or takes the keyboard focus from a button. `serviceCommand` refuses an id that is
+not valid or not in the last list before it runs anything.
+
+**Confirmation bar.** When `clawd-service` exits with 4 it needs a second click: a bar under the rows asks, and the
+confirm button runs the same command again with `--force`. There are three questions, with the names the rows show:
+`Render server has 3 jobs queued. Stop it anyway?` (`1 job` for one), `Render server's queue can't be read. Stop it
+anyway?` and `Render server is running. Start Model server anyway?` (or `Render server is running and <reason>. Start Model server
+anyway?` when the service being started has an `ask_before_start_reason`; the widget builds it from its last polled list, and
+`clawd-service` still prints only `running <id>`). The bar has two buttons: the confirm button, labelled
+`Stop` for the first two questions and `Start` for the third, and `Cancel`. Cancel is the highlighted button and has the
+keyboard focus, so a stray Enter declines; Escape declines too.
+
+The bar goes away when the popup closes, and when a later poll shows other facts than the question states: the count
+changed, became readable (or unreadable), the service stopped, or (for the third question) the other service stopped or this
+one is already running. Click the button again to get the current question. A poll that began before the question was asked
+cannot drop it.
+
+The bar has a place of its own, as tall as the bar, that is empty while no question is open, so the popup does not change
+height when a question appears and no row moves under the pointer (with no services there is no section and no place). A
+click on a service's Open, Start or Stop within half a second of a question appearing is ignored (it was aimed before the bar
+showed up: the second click of a double-click would otherwise land on another row); the bar's own buttons answer at once.
+
+**A command that never answers.** The widget waits 150 seconds for a `clawd-service` command (its slowest path, a stop,
+takes up to 126 s). After that it gives up: the buttons are enabled again and the error strip under the header says
+`Render server: no answer after 150 s` (the service's name). A result that arrives later is ignored.
+
+**How often the widget asks.** Sessions: every second while the popup is open, every 2 seconds while it is closed.
+Services: every 5 seconds with the GPU while the popup is open, every 30 seconds without it while it is closed, every 60
+seconds without it in quiet mode. Opening the popup polls at once. A Start or Stop is followed by another look after 3
+seconds.
+
+**GPU line.** In the popup's header, on the second line at the right (the session summary is on the left of that line, so
+it has the room it needs), for example `412 W · 18.2 GB · 64 °C` (power draw, memory in use, temperature). It
+is read every 5 seconds while the popup is open and not at all while it is closed or quiet mode is on. It stays empty when
+`nvidia-smi` gives nothing.
+
+## New session
+
+The "New session ▾" button in the header lists the Konsole profiles named `Claude · …` (shown without the prefix), and
+picking one opens a Konsole window with that profile (a tab of the running Konsole when Konsole's "Run all Konsole windows
+in a single process" option is on; it is off by default). The work is `bin/clawd-new-session list|open <name>`. `list`
+prints the profiles' names; `open` accepts only a name that `list` printed, and runs `konsole --new-tab --profile <stem>`,
+where the stem is the profile file's name without `.profile`. Both the file name and the `Name=` line must start with
+`Claude · `. The profile folder is `$CLAWD_KONSOLE_DIR`, by default `~/.local/share/konsole`.
+
+It uses `konsole --profile` and not Konsole's D-Bus `newSession`, because a Konsole window that was open before a profile
+was added does not know the profile over D-Bus and silently opens a plain shell instead.
+
+## Programs the widget starts
+
+A command the widget runs is a child of plasmashell, and a program started from it, even through `setsid`, stays in
+plasmashell's cgroup (`plasma-plasmashell.service`): restarting or crashing plasmashell would kill it. So everything the
+widget starts for you to keep using (the Konsole of New session and of a service's Start, and Code and
+Dolphin from a row's Open in Code and Open folder) goes through one script, `bin/clawd-launch <program> [arguments...]`,
+which runs
+
+```
+systemd-run --user --scope --collect --slice=app.slice --quiet -- <program> [arguments...]
+```
+
+detached (own session, no stdin or output). The program lands in a `run-….scope` under `app.slice`, like an application
+started from the launcher, with the caller's environment, folder and umask. Without `systemd-run` it falls back to
+`setsid -f <program>`; with it but with no user manager the program simply does not start. `xdg-open` (a service's Open) is not wrapped: on a desktop where this was read it runs `kde-open`, and the Firefox that was running sat in its
+own `app-firefox@….service` unit, so a browser it starts is not in plasmashell's cgroup either (read from the script and
+the cgroup; no page was opened to test it).
+
+Programs started by a version of the widget that did not use `clawd-launch` are still in plasmashell's cgroup and close
+with it.
+
+To check where a program from the widget lives, find its pid and read `/proc/<pid>/cgroup`; it must name a `.scope` under
+`app.slice`, not `plasma-plasmashell.service`. `bin/clawd-launch` was checked with a stand-in program (`sleep`); a real
+Konsole, Code and Dolphin were not started for the check (see [VERIFY.md](VERIFY.md)).
+
+## Agent teams and the meeting room
+
+The meeting room covers **subagents only**. A session with `subagents` above 0 stands in the meeting room, with one small
+Clawd per subagent (at most 3 are drawn).
+
+Agent teams are not in it. Teams are off unless `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` is set, and the Claude Code docs
+say teammates start only in an interactive session. In a test with Claude Code 2.1.353, a headless run (`claude -p`) with
+the variable set started its "teammate" as an ordinary subagent, and none of `TeammateIdle`, `TaskCreated` or
+`TaskCompleted` fired. So the events of a real team were never captured, and the hook does not count teammates. What the
+docs say: an in-process teammate fires SubagentStart each time it handles a message, and the docs name no matching
+SubagentStop (there is `TeammateIdle` instead). Counting those as subagents could leave a count that never goes down.
+Split-pane teammates are separate Claude Code processes, so each would show as a session of its own.
+
+## The office drawing
+
+The room is one SVG on a 205 x 100 grid of 4 px cells (820 x 400 px). Its source is the `<svg>` in
+`docs/reference/Office.dc.html`; `tools/extract_office_svg.py` checks it, takes the window's sky out (the widget paints
+that from the time of day, see `skyparts.js`) and writes `package/contents/images/office.svg`. To change the room, edit
+the reference and run the extractor (it writes the same bytes every time); do not edit `office.svg` or `skyparts.js`.
+
+How a piece is drawn, so that new pieces agree with the old ones:
+
+- **A front view with one vanishing point** at the middle of the room (x about 102). The floor recedes in bands that get
+  lighter towards the viewer, and diagonal lines run towards the centre.
+- **Light comes from the upper left.** A top face is the lightest tone, a face towards the light is a little darker than
+  that, a front face is the middle tone, and a face away from the light (the right side of something left of the centre) is
+  the darkest. Every surface has these tones from one family of colours: wood `#7a6552 #6b5748 #5a4a3c #4a3a2e #3b2f26`,
+  purple (rug, couch) `#7a6c96 #6a5c86 #5a4d72 #4a3f5e #3b3350`, grey (metal, frames) `#c8ced4 #8a939d #6b7480 #4a5058`.
+- **Top faces are trapezoids**, narrower at the back by a cell per side every two rows, with a lit front edge. Pieces left
+  or right of the centre show one narrow side face, on the side that faces the centre.
+- **A rug or a mat lies on the floor in perspective:** its edges follow the floor's lines, its front edge has a row of
+  thickness and a fringe, and what stands on it casts a shadow on it.
+- **Every piece stands on a contact shadow:** `#14171b` at 30 to 50 % opacity, one or two rows high, a little wider than the piece
+  and shifted to the right, away from the light.
+- **Whole cells only.** Everything is a `rect` on the grid; slanted edges are stairs of one-cell rects (the generator that
+  made them was a throw-away script). The only polygons left are the room's own planes: the floor's lines, the side
+  walls and the cones of the lamps. No gradients, blur or rotated shapes.
+- **The Clawds' places are fixed** (`office.mjs`): a Clawd stands in front of its furniture, on the doormat at the door,
+  at the head of the meeting table. Anything that moves furniture must keep those places valid, and the ceiling lamps
+  where `tests/qml/tst_layout.qml` expects them (the station labels sit between them).
+

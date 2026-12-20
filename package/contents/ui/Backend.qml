@@ -1,0 +1,509 @@
+// The widget's only door to the rest of the system: it runs the repo's commands through Plasma's `executable`
+// data engine and keeps the session list.
+//
+// - Polls `clawd-status sessions` every 1 s while the popup is open and every 2 s while it is closed (the
+//   panel's Clawd still needs the data). A poll that has not answered yet is never doubled; one that is still
+//   silent after 10 s is dropped and started again.
+// - Every command's source is disconnected as soon as its result arrives, so sources do not pile up.
+// - `sessions` is the array from the command (most urgent first); `sessionModel` is the same data as a
+//   ListModel, updated in place by session id, so the list's rows and their expanded state survive each poll.
+// - Services: `clawd-status services [--gpu]` every 5 s with the GPU while the popup is open, every 30 s
+//   without it while closed, every 60 s without it in quiet mode (Services.pollPlan). The services are whatever services.json
+//   lists: `serviceRows` is the list of the last answer and `serviceModel` the same as a ListModel, updated in place by id so
+//   that a poll never rebuilds a row (and never takes the keyboard focus from one). `serviceAction` runs `clawd-service`, and
+//   an exit 4 becomes `confirm`, the question the popup shows before it reruns with --force.
+//   The New session menu's list and launch go through `clawd-new-session`; Open in Code and Open folder go through
+//   `clawd-launch`.
+import QtQuick
+import org.kde.plasma.plasma5support as Plasma5Support
+import "../code/paths.js" as Paths
+import "../code/format.mjs" as Format
+import "../code/services.mjs" as Svc
+
+Item {
+    id: backend
+    visible: false
+
+    // Set by main.qml: whether the popup is open.
+    property bool popupOpen: false
+
+    property var sessions: []
+    property string mostUrgent: ""      // a state name, or "" when there are no sessions
+    property int waitingCount: 0
+    property bool quiet: false
+    property string lastError: ""       // one line for the popup's error strip; clears itself after 5 s
+    property bool available: false      // whether the last poll worked
+    property int failedPolls: 0         // how many polls in a row have failed
+    property bool polled: false         // whether a poll has answered at all yet
+    readonly property alias sessionModel: modelStore
+
+    // Services: the last good `clawd-status services` document (null before the first answer and after a failed one), the
+    // last good one kept as `knownServices` (after a failed poll the services seen before show as unreadable), the rows built
+    // from them, and the GPU line ("" in quiet mode and without a reading). With no services listed there are no rows, and
+    // the popup shows no Services section.
+    property var services: null
+    property var knownServices: null
+    property bool servicesFailed: false
+    readonly property var serviceRows: Svc.serviceRows(services, knownServices)
+    readonly property var serviceIds: serviceRows.map(function (r) { return r.key; })
+    readonly property alias serviceModel: serviceStore
+    readonly property string gpuText: quiet ? "" : Svc.gpuLine(services ? services.gpu : null)
+    property string serviceBusy: ""      // the service whose clawd-service command is running, "" when none
+    // How long a clawd-service command may stay silent before the watchdog gives up on it: longer than the script's own
+    // slowest path (a stop can take 126 s, see Svc.SERVICE_TIMEOUT_MS). A property so a test can lower it.
+    property int serviceTimeoutMs: Svc.SERVICE_TIMEOUT_MS
+    // {action, target, text, confirmLabel, facts, askedAt} while the popup asks "anyway?"; `facts` is what the question
+    // says (Services.confirmStillValid) and `askedAt` when it was asked: only a poll that began after that can drop it
+    property var confirm: null
+    // A click on a service button within this long of the question appearing is ignored: it was aimed before the bar
+    // appeared (the second click of a double-click), and the button under the pointer may be another service's by now.
+    // A property so a test can change it.
+    property int questionGraceMs: 500
+    property var profiles: []            // the New session menu's entries: [{name, label}]
+
+    readonly property string stateDir: '"${CLAWD_STATE_DIR:-$HOME/.local/state/clawd-panel}"'
+
+    // command -> callbacks waiting for its result
+    property var waiting: ({})
+    property double pollStarted: 0
+    // A poll that began before a quiet-switch command finished may carry the old value; it must not undo it.
+    property bool quietBusy: false
+    property int quietEpoch: 0
+    // the services poll in flight ("" = none), when it began, and the text of the last good answer
+    property string servicesCmd: ""
+    property double servicesStarted: 0
+    property string servicesText: ""
+    // the clawd-service command in flight ("" = none) and a counter that tells its callback whether the watchdog has
+    // already given up on it
+    property string serviceCmd: ""
+    property int serviceSerial: 0
+    property int servicesAnswers: 0      // how many services polls have answered (the QML tests wait on it)
+
+    ListModel {
+        id: modelStore
+    }
+
+    ListModel {
+        id: serviceStore
+    }
+
+    Plasma5Support.DataSource {
+        id: executable
+        engine: "executable"
+        connectedSources: []
+        onNewData: (sourceName, data) => {
+            if (data["exit code"] === undefined) return;   // the engine's first, empty update
+            const result = {
+                exitCode: Number(data["exit code"]),
+                stdout: data["stdout"] === undefined ? "" : String(data["stdout"]),
+                stderr: data["stderr"] === undefined ? "" : String(data["stderr"]),
+            };
+            const callbacks = backend.waiting[sourceName] || [];
+            delete backend.waiting[sourceName];
+            disconnectSource(sourceName);
+            for (let i = 0; i < callbacks.length; i++) {
+                try {
+                    callbacks[i](result);
+                } catch (e) {
+                    console.warn("clawdpanel: a command callback failed: " + e);
+                }
+            }
+        }
+    }
+
+    // Runs `cmd` with /bin/sh and calls cb({exitCode, stdout, stderr}) when it ends. The same command text
+    // started while it is still running shares that one run.
+    function run(cmd, cb) {
+        const list = waiting[cmd];
+        if (list) {
+            if (cb) list.push(cb);
+            return;
+        }
+        waiting[cmd] = cb ? [cb] : [];
+        executable.connectSource(cmd);
+    }
+
+    function showError(message) {
+        lastError = message;
+        errorTimer.restart();
+    }
+
+    // Go to a session's terminal tab (or its host's window). clawd-go exits 3 with one reason on stderr.
+    function go(sessionId) {
+        run(Format.shellQuote(Paths.binDir + "/clawd-go") + " -- " + Format.shellQuote(sessionId), function (r) {
+            if (r.exitCode === 0) return;
+            showError(Format.firstLine(r.stderr) || ("could not go to the session (exit " + r.exitCode + ")"));
+        });
+    }
+
+    // The two row actions. clawd-launch starts the program detached and in a systemd scope of its own, so Code and Dolphin
+    // keep running after the command ends and are not in plasmashell's cgroup (a plasmashell restart would close them).
+    // It exits 3 with one reason on stderr when the program is not installed.
+    function launch(program, folder) {
+        run(Format.shellQuote(Paths.binDir + "/clawd-launch") + " " + program + " " + Format.shellQuote(folder), function (r) {
+            if (r.exitCode === 0) return;
+            showError(Format.firstLine(r.stderr) || ("could not start " + program + " (exit " + r.exitCode + ")"));
+        });
+    }
+
+    function openInCode(folder) {
+        launch("code", folder);
+    }
+
+    function openFolder(folder) {
+        launch("dolphin", folder);
+    }
+
+    // The quiet switch is the file clawd-status reads.
+    function setQuiet(on) {
+        quiet = on;
+        quietBusy = true;
+        const file = stateDir + "/quiet";
+        run(on ? "mkdir -p " + stateDir + " && : > " + file : "rm -f " + file, function (r) {
+            quietBusy = false;
+            quietEpoch += 1;
+            if (r.exitCode !== 0) showError("could not " + (on ? "set" : "clear") + " quiet mode");
+            poll();
+            pollServices();      // the GPU line comes or goes with the file
+        });
+    }
+
+    function poll() {
+        const cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " sessions";
+        if (waiting[cmd]) {
+            if (Date.now() - pollStarted < 10000) return;
+            delete waiting[cmd];                       // silent for 10 s: drop it and ask again
+            executable.disconnectSource(cmd);
+        }
+        pollStarted = Date.now();
+        const epoch = quietEpoch;
+        run(cmd, function (r) { onPolled(r, epoch); });
+    }
+
+    function onPolled(r, epoch) {
+        polled = true;
+        let doc = null;
+        if (r.exitCode === 0) {
+            try {
+                doc = JSON.parse(r.stdout);
+            } catch (e) {
+                doc = null;
+            }
+        }
+        if (!doc || !Array.isArray(doc.sessions)) {
+            available = false;
+            failedPolls += 1;
+            // After three failures in a row the last answer is too old to keep the panel demanding attention: a
+            // clawd-status that stopped answering while a session waited would leave the badge on for good.
+            if (failedPolls >= 3) {
+                waitingCount = 0;
+                mostUrgent = "";
+            }
+            return;
+        }
+        available = true;
+        failedPolls = 0;
+        if (!quietBusy && epoch === quietEpoch) quiet = !!doc.quiet;
+        mostUrgent = doc.most_urgent || "";
+        waitingCount = Number(doc.waiting) || 0;
+        sessions = doc.sessions;
+        syncModel(doc.sessions);
+    }
+
+    // ---- services ----
+
+    function pollServices() {
+        if (servicesCmd !== "") {
+            if (Date.now() - servicesStarted < 20000) return;
+            delete waiting[servicesCmd];               // silent for 20 s: drop it and ask again
+            executable.disconnectSource(servicesCmd);
+            servicesCmd = "";
+        }
+        const plan = Svc.pollPlan(popupOpen, quiet);
+        const cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " services" + (plan.gpu ? " --gpu" : "");
+        servicesCmd = cmd;
+        const started = Date.now();
+        servicesStarted = started;
+        run(cmd, function (r) {
+            if (servicesCmd === cmd) servicesCmd = "";
+            onServicesPolled(r, started);
+        });
+    }
+
+    // `started` is when the poll began: a poll that began before the open question was asked may still carry the
+    // state the question was asked about, so it cannot drop it.
+    function onServicesPolled(r, started) {
+        servicesAnswers += 1;
+        let doc = null;
+        if (r.exitCode === 0) {
+            try {
+                doc = JSON.parse(r.stdout);
+            } catch (e) {
+                doc = null;
+            }
+        }
+        if (!doc || typeof doc !== "object" || !Array.isArray(doc.services)) {
+            servicesText = "";
+            services = null;
+            servicesFailed = true;
+            return;
+        }
+        servicesFailed = false;
+        if (r.stdout !== servicesText) {      // an unchanged answer leaves the rows alone
+            servicesText = r.stdout;
+            services = doc;
+            knownServices = doc;
+        }
+        if (confirm && started >= confirm.askedAt && !Svc.confirmStillValid(confirm, doc)) confirm = null;
+    }
+
+    // id -> name of the services of the last answer
+    function serviceNames() {
+        const names = {};
+        for (let i = 0; i < serviceRows.length; i++) names[serviceRows[i].key] = serviceRows[i].name;
+        return names;
+    }
+
+    // id -> why the service asks before it is started (its ask_before_start_reason), for the question
+    function serviceReasons() {
+        const reasons = {};
+        const list = Svc.listOf(services || knownServices);
+        for (let i = 0; i < list.length; i++) {
+            if (typeof list[i].start_reason === "string") reasons[list[i].id] = list[i].start_reason;
+        }
+        return reasons;
+    }
+
+    // One row of serviceModel: the roles the Services section's delegates read (the buttons flattened into labels)
+    function serviceRole(row) {
+        let open = "";
+        let toggleLabel = "";
+        let toggleAction = "";
+        for (let i = 0; i < row.buttons.length; i++) {
+            if (row.buttons[i].action === "open") {
+                open = row.buttons[i].label;
+            } else {
+                toggleLabel = row.buttons[i].label;
+                toggleAction = row.buttons[i].action;
+            }
+        }
+        return { sid: row.key, svcName: row.name, svcStatus: row.status, svcDot: String(row.dot), openLabel: open,
+                 toggleLabel: toggleLabel, toggleAction: toggleAction };
+    }
+
+    // Keeps serviceModel equal to the rows, in their order, changing only what differs (so a delegate lives as long as its
+    // service is listed, and a poll that changes a status text does not rebuild it).
+    function syncServices(rows) {
+        const keep = {};
+        for (let i = 0; i < rows.length; i++) {
+            const r = serviceRole(rows[i]);
+            keep[r.sid] = true;
+            let at = -1;
+            for (let j = i; j < serviceStore.count; j++) {
+                if (serviceStore.get(j).sid === r.sid) {
+                    at = j;
+                    break;
+                }
+            }
+            if (at < 0) {
+                serviceStore.insert(i, r);
+            } else {
+                if (at !== i) serviceStore.move(at, i, 1);
+                const old = serviceStore.get(i);
+                for (const k in r) {
+                    if (old[k] !== r[k]) serviceStore.setProperty(i, k, r[k]);
+                }
+            }
+        }
+        for (let k = serviceStore.count - 1; k >= 0; k--) {
+            if (!keep[serviceStore.get(k).sid]) serviceStore.remove(k);
+        }
+    }
+
+    onServiceRowsChanged: syncServices(serviceRows)
+
+    // A click on Open, Start or Stop. Runs `clawd-service <action> <target>`; exit 4 turns into `confirm`.
+    function serviceAction(action, target) {
+        if (serviceBusy !== "") return;
+        if (confirm && Date.now() - confirm.askedAt < questionGraceMs) return;
+        confirm = null;
+        runService(action, target, false);
+    }
+
+    function runService(action, target, force) {
+        let cmd;
+        try {
+            cmd = Svc.serviceCommand(Paths.binDir, action, target, force, serviceIds);
+        } catch (e) {
+            showError(String(e));
+            return;
+        }
+        serviceBusy = target;
+        serviceCmd = cmd;
+        const serial = ++serviceSerial;
+        serviceWatchdog.restart();
+        run(cmd, function (r) {
+            if (serial !== serviceSerial) return;      // the watchdog gave up on this command: a late result is ignored
+            serviceWatchdog.stop();
+            serviceCmd = "";
+            serviceBusy = "";
+            const res = Svc.interpretResult(action, target, force, r, serviceNames(), serviceReasons());
+            if (res.type === "confirm") {
+                if (!popupOpen) return;        // the popup closed meanwhile: the click's context is gone
+                confirm = {
+                    action: action, target: target, text: res.text, confirmLabel: res.confirmLabel,
+                    facts: res.facts, askedAt: Date.now(),
+                };
+                return;
+            }
+            if (res.type === "error") showError(res.message);
+            pollServices();                    // show the new state now, and again once it has settled
+            settleTimer.restart();
+        });
+    }
+
+    // The watchdog: a clawd-service command that has not answered in `serviceTimeoutMs` is abandoned. The buttons come
+    // back, the entry that `run` keeps for the command text is freed (so the same click can run again) and one line
+    // goes to the error strip. A result that still arrives is ignored (the serial no longer matches).
+    function serviceTimedOut() {
+        if (serviceBusy === "") return;
+        const target = serviceBusy;
+        const cmd = serviceCmd;
+        serviceSerial += 1;
+        if (cmd !== "") {
+            delete waiting[cmd];
+            executable.disconnectSource(cmd);
+        }
+        serviceCmd = "";
+        serviceBusy = "";
+        showError(Svc.timeoutMessage(serviceNames()[target] || target, serviceTimeoutMs));
+        pollServices();
+    }
+
+    // The ConfirmBar's confirm button: the same command again, with --force.
+    function confirmService() {
+        const c = confirm;
+        if (!c || serviceBusy !== "") return;
+        confirm = null;
+        runService(c.action, c.target, true);
+    }
+
+    function cancelConfirm() {
+        confirm = null;
+    }
+
+    // ---- New session ----
+
+    function loadProfiles() {
+        run(Svc.profilesCommand(Paths.binDir), function (r) {
+            if (r.exitCode !== 0) {
+                profiles = [];
+                showError(Format.firstLine(r.stderr) || "could not read the Konsole profiles");
+                return;
+            }
+            profiles = Svc.parseProfiles(r.stdout);
+        });
+    }
+
+    function newSession(name) {
+        run(Svc.newSessionCommand(Paths.binDir, name), function (r) {
+            if (r.exitCode === 0) return;
+            showError(Format.firstLine(r.stderr) || ("could not open a new session (exit " + r.exitCode + ")"));
+        });
+    }
+
+    // false until the whole item, the DataSource included, has been built: a command connected to the engine before
+    // that is lost, and with it the poll that was "in flight" (seen when the Backend is created with the popup open)
+    property bool ready: false
+    Component.onCompleted: ready = true
+
+    onPopupOpenChanged: {
+        if (!ready) return;
+        if (popupOpen) {
+            pollServices();                    // do not show 30 s old state
+        } else {
+            confirm = null;                    // a question left open must not wait for the next opening
+        }
+    }
+
+    function row(s) {
+        return {
+            sid: s.session_id,
+            project: String(s.project === undefined || s.project === null ? "" : s.project),
+            cwd: String(s.cwd || ""),
+            sstate: s.state,
+            detail: String(s.detail || ""),
+            ageS: Number(s.age_s) || 0,
+            host: String(s.host || ""),
+            acctLabel: s.account && s.account.label ? String(s.account.label) : "Other",
+            acctColor: Format.accountColor(s.account ? s.account.color : null),
+        };
+    }
+
+    // Keeps the model equal to `list`, in its order, changing only what differs.
+    function syncModel(list) {
+        const keep = {};
+        for (let i = 0; i < list.length; i++) {
+            const r = row(list[i]);
+            keep[r.sid] = true;
+            let at = -1;
+            for (let j = i; j < modelStore.count; j++) {
+                if (modelStore.get(j).sid === r.sid) {
+                    at = j;
+                    break;
+                }
+            }
+            if (at < 0) {
+                modelStore.insert(i, r);
+            } else {
+                if (at !== i) modelStore.move(at, i, 1);
+                modelStore.set(i, r);
+            }
+        }
+        for (let k = modelStore.count - 1; k >= 0; k--) {
+            if (!keep[modelStore.get(k).sid]) modelStore.remove(k);
+        }
+    }
+
+    Timer {
+        id: sessionsTimer
+        objectName: "sessionsTimer"
+        interval: backend.popupOpen ? 1000 : 2000
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: backend.poll()
+    }
+
+    // Services: the interval follows the popup and quiet mode (open 5 s, closed 30 s, quiet 60 s).
+    Timer {
+        id: servicesTimer
+        objectName: "servicesTimer"
+        interval: Svc.pollPlan(backend.popupOpen, backend.quiet).intervalMs
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: backend.pollServices()
+    }
+
+    // gives up on a clawd-service command that never answers
+    Timer {
+        id: serviceWatchdog
+        objectName: "serviceWatchdog"
+        interval: backend.serviceTimeoutMs
+        onTriggered: backend.serviceTimedOut()
+    }
+
+    // one more look at the services a few seconds after a Start or a Stop
+    Timer {
+        id: settleTimer
+        interval: 3000
+        onTriggered: backend.pollServices()
+    }
+
+    Timer {
+        id: errorTimer
+        interval: 5000
+        onTriggered: backend.lastError = ""
+    }
+}

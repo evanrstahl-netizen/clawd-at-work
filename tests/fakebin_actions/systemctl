@@ -1,0 +1,15 @@
+#!/bin/bash
+# Stand-in for systemctl in tests: never talks to systemd. Appends {cmd, args, cwd} as one JSON line to $FAKE_ACTIONS_LOG.
+#   FAKE_SYSTEMCTL_UNITS   what `--user list-units` prints (clawd-status reads the running units from it)
+#   FAKE_DASHBOARD         what `--user is-active` prints (default inactive); exit 0 only for "active"
+#   FAKE_STOP_FAIL         `stop` exits 1
+: "${FAKE_ACTIONS_LOG:?}"
+jq -cn --arg cmd systemctl --arg cwd "$PWD" '{cmd: $cmd, args: $ARGS.positional, cwd: $cwd}' --args -- "$@" >> "$FAKE_ACTIONS_LOG"
+case " $* " in
+    *" list-units "*) [[ -z $FAKE_SYSTEMCTL_UNITS ]] || printf '%s\n' "$FAKE_SYSTEMCTL_UNITS" ;;
+    *" is-active "*)
+        printf '%s\n' "${FAKE_DASHBOARD:-inactive}"
+        [[ ${FAKE_DASHBOARD:-inactive} == active ]] || exit 3 ;;
+    *" stop "*) [[ -z $FAKE_STOP_FAIL ]] || exit 1 ;;
+esac
+exit 0

@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stand-in for bin/clawd-go when the widget is rendered for the README pictures: goes nowhere.
+exit 0

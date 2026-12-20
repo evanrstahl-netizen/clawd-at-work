@@ -1,0 +1,11 @@
+#!/bin/bash
+# Stand-in for nvidia-smi in tests: never touches the GPU. Appends {cmd, argv0, args, cwd} as one JSON line to $FAKE_STATUS_LOG.
+#   FAKE_SMI_FAIL   print the driver's complaint and exit 9
+#   FAKE_SMI_HANG   replace this process with `sleep` for that many seconds
+#   FAKE_SMI_OUT    what the query prints
+: "${FAKE_STATUS_LOG:?}"
+jq -cn --arg cmd nvidia-smi --arg argv0 "$0" --arg cwd "$PWD" '{cmd: $cmd, argv0: $argv0, args: $ARGS.positional, cwd: $cwd}' --args -- "$@" >> "$FAKE_STATUS_LOG"
+[[ -z $FAKE_SMI_HANG ]] || exec sleep "$FAKE_SMI_HANG"
+if [[ -n $FAKE_SMI_FAIL ]]; then echo "Failed to initialize NVML: Driver/library version mismatch"; exit 9; fi
+[[ -z $FAKE_SMI_OUT ]] || printf '%s\n' "$FAKE_SMI_OUT"
+exit 0

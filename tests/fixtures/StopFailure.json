@@ -1,0 +1,16 @@
+{
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "transcript_path": "/home/user/.claude/projects/-tmp-clawd-fixture-work/11111111-2222-4333-8444-555555555555.jsonl",
+  "cwd": "/tmp/clawd-fixture/work",
+  "prompt_id": "66666666-7777-4888-8999-000000000000",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "claude-haiku-5-5",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "StopFailure",
+  "error": "server_error",
+  "last_assistant_message": "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"
+}

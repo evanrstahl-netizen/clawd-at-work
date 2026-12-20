@@ -1,0 +1,4 @@
+{
+  "~/.claude": {"label": "Personal", "color": "#ffe08a"},
+  "~/.claude-work": {"label": "Work", "color": "#5aa9e6"}
+}

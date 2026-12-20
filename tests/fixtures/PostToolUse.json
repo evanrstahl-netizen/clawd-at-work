@@ -1,0 +1,31 @@
+{
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "transcript_path": "/home/user/.claude/projects/-tmp-clawd-fixture-work/11111111-2222-4333-8444-555555555555.jsonl",
+  "cwd": "/tmp/clawd-fixture/work",
+  "prompt_id": "66666666-7777-4888-8999-000000000000",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "claude-haiku-5-5",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "/tmp/clawd-fixture/work/sampler.py"
+  },
+  "tool_response": {
+    "type": "text",
+    "file": {
+      "filePath": "/tmp/clawd-fixture/work/sampler.py",
+      "content": "def sample():\n    return 1\n",
+      "numLines": 3,
+      "startLine": 1,
+      "totalLines": 3
+    }
+  },
+  "tool_use_id": "toolu_FIXTURE",
+  "duration_ms": 4
+}

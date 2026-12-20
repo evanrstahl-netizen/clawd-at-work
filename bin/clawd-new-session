@@ -1,0 +1,101 @@
+#!/bin/bash
+# clawd-new-session: the widget's "New session" menu.
+#
+#   clawd-new-session list          the installed `Claude · ...` Konsole profiles, one name per line (the Name= key of
+#                                   each ~/.local/share/konsole/Claude · *.profile)
+#   clawd-new-session open <name>   a new Konsole tab (a new window when Konsole's "Run all Konsole windows in a single
+#                                   process" option is off, which is Konsole's default) with that profile:
+#                                   konsole --new-tab --profile <profile file name, without .profile>
+#
+# `open` only accepts a name that `list` prints, so nothing the widget sends can reach konsole as an option or a command.
+# It is `konsole --profile` and not Konsole's D-Bus newSession on purpose: a Konsole window that was open before the
+# profiles were installed does not know them over D-Bus and silently opens a plain shell in /tmp.
+#
+# The profile folder is $CLAWD_KONSOLE_DIR (default ~/.local/share/konsole; a test points it elsewhere).
+#
+# Exit codes (as clawd-service): 0 done; 2 usage error (one `usage:` line on stderr); 3 cannot (one line on stderr).
+# Konsole is started through clawd-launch (found beside this script, through symlinks too): detached, in a transient
+# systemd scope of its own, so it outlives this command and does not belong to plasmashell's cgroup, which a plasmashell
+# restart would kill. No umask here: this script creates no files, and Konsole must inherit the user's own umask.
+
+die() {
+    printf '%s\n' "$1" >&2
+    exit "${2:-3}"
+}
+
+usage() {
+    echo 'usage: clawd-new-session list | clawd-new-session open <profile name>' >&2
+    exit 2
+}
+
+case ${1-} in
+    list) (( $# == 1 )) || usage ;;
+    open) (( $# == 2 )) || usage ;;
+    *) usage ;;
+esac
+action=$1
+
+dir=${CLAWD_KONSOLE_DIR:-$HOME/.local/share/konsole}
+prefix='Claude · '
+
+# The Name= value of the [General] section of one profile file (CRs dropped); empty when there is none.
+profile_name() {
+    local line section='' found=''
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line%$'\r'}
+        case $line in
+            '['*']') section=$line ;;
+            Name=*)
+                if [[ $section == '[General]' ]]; then
+                    found=${line#Name=}
+                    break
+                fi
+                ;;
+        esac
+    done < "$1" 2> /dev/null
+    printf '%s' "$found"
+}
+
+# names[i] is the profile's name and stems[i] its file name without .profile (what konsole --profile looks up)
+names=()
+stems=()
+scan() {
+    local file name stem
+    [[ -d $dir ]] || return 0
+    for file in "$dir/$prefix"*.profile; do
+        [[ -f $file && -r $file ]] || continue
+        name=$(profile_name "$file")
+        [[ $name == "$prefix"?* ]] || continue
+        # one line, no control characters
+        [[ $name != *[[:cntrl:]]* ]] || continue
+        stem=${file##*/}
+        stem=${stem%.profile}
+        names+=("$name")
+        stems+=("$stem")
+    done
+}
+scan
+
+case $action in
+    list)
+        for name in "${names[@]}"; do
+            printf '%s\n' "$name"
+        done
+        ;;
+    open)
+        want=$2
+        stem=''
+        for i in "${!names[@]}"; do
+            if [[ ${names[i]} == "$want" ]]; then
+                stem=${stems[i]}
+                break
+            fi
+        done
+        [[ -n $stem ]] || die 'no such profile'
+        self=$(readlink -f -- "${BASH_SOURCE[0]}")
+        launch=${self%/*}/clawd-launch
+        [[ -x $launch ]] || die 'clawd-launch not found'
+        err=$("$launch" konsole --new-tab --profile "$stem" 2>&1 < /dev/null) || die "${err:-could not start konsole}"
+        ;;
+esac
+exit 0

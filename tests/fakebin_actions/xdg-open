@@ -1,0 +1,7 @@
+#!/bin/bash
+# Stand-in for xdg-open in tests: opens nothing. Appends {cmd, args, cwd} as one JSON line to $FAKE_ACTIONS_LOG.
+#   FAKE_XDG_FAIL   exit 3 (no handler)
+: "${FAKE_ACTIONS_LOG:?}"
+jq -cn --arg cmd xdg-open --arg cwd "$PWD" '{cmd: $cmd, args: $ARGS.positional, cwd: $cwd}' --args -- "$@" >> "$FAKE_ACTIONS_LOG"
+[[ -z $FAKE_XDG_FAIL ]] || exit 3
+exit 0

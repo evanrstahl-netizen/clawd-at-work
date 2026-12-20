@@ -1,0 +1,15 @@
+{
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "transcript_path": "/home/user/.claude/projects/-tmp-clawd-fixture-work/11111111-2222-4333-8444-555555555555.jsonl",
+  "cwd": "/tmp/clawd-fixture/work",
+  "permission_mode": "auto",
+  "hook_event_name": "PermissionDenied",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "echo hello",
+    "description": "Print hello"
+  },
+  "tool_use_id": "toolu_FIXTURE",
+  "reason": "Denied by the auto-mode classifier",
+  "_synthetic": true
+}

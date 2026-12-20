@@ -1,0 +1,18 @@
+#!/bin/bash
+# Stand-in for bin/clawd-service in the widget's QML tests. Appends "clawd-service <arguments>" to
+# $FAKE_WIDGET_DIR/calls.log. The answer comes from files in $FAKE_WIDGET_DIR/service/ named after the call, e.g.
+# `stop-render` (a plain call) or `stop-render-force` (with --force): <name>.out is printed on stdout, <name>.err on
+# stderr, <name>.rc is the exit code (default 0). <name>.hang makes the call never answer (it sleeps for 8 s, long enough
+# for a watchdog test and short enough not to linger); <name>.delay (a number of seconds) makes it answer that late.
+: "${FAKE_WIDGET_DIR:?}"
+printf 'clawd-service %s\n' "$*" >> "$FAKE_WIDGET_DIR/calls.log"
+name=$1-$2
+[[ $3 == --force ]] && name+=-force
+dir=$FAKE_WIDGET_DIR/service
+[[ -f $dir/$name.hang ]] && exec sleep 8
+[[ -f $dir/$name.delay ]] && sleep "$(< "$dir/$name.delay")"
+[[ -f $dir/$name.out ]] && cat "$dir/$name.out"
+[[ -f $dir/$name.err ]] && cat "$dir/$name.err" >&2
+rc=0
+[[ -f $dir/$name.rc ]] && rc=$(< "$dir/$name.rc")
+exit "$rc"

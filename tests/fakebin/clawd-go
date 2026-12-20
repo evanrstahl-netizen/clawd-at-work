@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stand-in for bin/clawd-go in tests: appends [$0, args...] as one JSON line to $FAKE_GO_LOG, and does nothing else.
+: "${FAKE_GO_LOG:?}"
+jq -cn '$ARGS.positional' --args -- "$0" "$@" >> "$FAKE_GO_LOG"
+exit 0

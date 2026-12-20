@@ -1,0 +1,9 @@
+#!/bin/bash
+# Stand-in for bin/clawd-status when the widget is rendered for the README pictures (tools/make_screenshots.py).
+# It prints the canned answers that the script put in $CLAWD_SHOT_DIR: sessions.json and services.json.
+: "${CLAWD_SHOT_DIR:?}"
+case $1 in
+    sessions) cat "$CLAWD_SHOT_DIR/sessions.json" ;;
+    services) cat "$CLAWD_SHOT_DIR/services.json" ;;
+    *) exit 2 ;;
+esac

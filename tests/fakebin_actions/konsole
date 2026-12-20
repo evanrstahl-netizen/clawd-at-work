@@ -1,0 +1,6 @@
+#!/bin/bash
+# Stand-in for konsole in tests: opens nothing. Appends {cmd, args, cwd, umask} as one JSON line to $FAKE_ACTIONS_LOG.
+# (clawd-service starts it detached, so a test waits for the line to appear.)
+: "${FAKE_ACTIONS_LOG:?}"
+jq -cn --arg cmd konsole --arg cwd "$PWD" --arg umask "$(umask)" '{cmd: $cmd, args: $ARGS.positional, cwd: $cwd, umask: $umask}' --args -- "$@" >> "$FAKE_ACTIONS_LOG"
+exit 0

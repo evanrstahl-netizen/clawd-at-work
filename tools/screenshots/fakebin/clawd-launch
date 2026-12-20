@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stand-in for bin/clawd-launch when the widget is rendered for the README pictures: starts nothing.
+exit 0

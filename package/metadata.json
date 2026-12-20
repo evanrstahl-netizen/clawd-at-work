@@ -1,0 +1,13 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Id": "local.clawdpanel",
+        "Name": "Clawd panel",
+        "Description": "Every Claude Code session as a Clawd walking around a pixel-art office",
+        "Category": "System Information",
+        "Icon": "utilities-terminal",
+        "License": "MIT",
+        "Version": "0.1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

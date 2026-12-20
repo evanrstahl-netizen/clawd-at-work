@@ -1,0 +1,21 @@
+#!/bin/bash
+# Stand-in for bin/clawd-status in the widget's QML tests (tests/test_widget_qml.py). Appends one line with its
+# arguments to $FAKE_WIDGET_DIR/calls.log and prints a canned answer:
+#   sessions   $FAKE_WIDGET_DIR/sessions.json, else an empty session list
+#   services   $FAKE_WIDGET_DIR/services.json (exit 1 and no output when the file is missing)
+: "${FAKE_WIDGET_DIR:?}"
+printf 'clawd-status %s\n' "$*" >> "$FAKE_WIDGET_DIR/calls.log"
+case $1 in
+    sessions)
+        if [[ -f $FAKE_WIDGET_DIR/sessions.json ]]; then
+            cat "$FAKE_WIDGET_DIR/sessions.json"
+        else
+            echo '{"sessions":[],"waiting":0,"most_urgent":"","quiet":false}'
+        fi
+        ;;
+    services)
+        [[ -f $FAKE_WIDGET_DIR/services.json ]] || exit 1
+        cat "$FAKE_WIDGET_DIR/services.json"
+        ;;
+    *) exit 2 ;;
+esac

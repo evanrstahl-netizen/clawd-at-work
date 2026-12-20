@@ -1,0 +1,11 @@
+#!/bin/bash
+# Stand-in for bin/clawd-launch in the widget's QML tests: starts nothing. Appends "clawd-launch [arg] [arg]..." (each
+# argument in brackets, so a folder with a space stays one) to $FAKE_WIDGET_DIR/calls.log. $FAKE_WIDGET_DIR/launch.rc, when present, is the exit code, and $FAKE_WIDGET_DIR/launch.err
+# the line printed on stderr (as the real one does for a program that is not installed).
+: "${FAKE_WIDGET_DIR:?}"
+# one write, so two launches started together cannot interleave their lines
+line=$(printf 'clawd-launch'; printf ' [%s]' "$@")
+printf '%s\n' "$line" >> "$FAKE_WIDGET_DIR/calls.log"
+[[ -f $FAKE_WIDGET_DIR/launch.err ]] && cat "$FAKE_WIDGET_DIR/launch.err" >&2
+[[ -f $FAKE_WIDGET_DIR/launch.rc ]] && exit "$(< "$FAKE_WIDGET_DIR/launch.rc")"
+exit 0

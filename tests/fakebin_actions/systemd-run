@@ -1,0 +1,12 @@
+#!/bin/bash
+# Stand-in for systemd-run in tests: never talks to systemd. Appends {cmd, args, cwd, umask} (every argument as given) as
+# one JSON line to $FAKE_ACTIONS_LOG, then runs what follows the first `--` as the real `systemd-run --scope` does: as
+# this same process, so the caller's environment, folder and umask carry over.
+#   FAKE_SYSTEMD_RUN_FAIL   exit 1 without running anything (no user manager, say)
+: "${FAKE_ACTIONS_LOG:?}"
+jq -cn --arg cmd systemd-run --arg cwd "$PWD" --arg umask "$(umask)" '{cmd: $cmd, args: $ARGS.positional, cwd: $cwd, umask: $umask}' --args -- "$@" >> "$FAKE_ACTIONS_LOG"
+[[ -z $FAKE_SYSTEMD_RUN_FAIL ]] || exit 1
+while (( $# )) && [[ $1 != -- ]]; do shift; done
+(( $# )) || exit 1
+shift
+exec "$@"

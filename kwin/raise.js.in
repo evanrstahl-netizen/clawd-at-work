@@ -1,0 +1,52 @@
+// clawd-panel: bring one window to the front.
+//
+// bin/clawd-go fills in the two placeholders (the words PID and CLASS between at-signs, in the first two lines of the
+// function below), writes the result to a temporary file, loads it into KWin over D-Bus as the script "clawdraise", runs
+// it once and unloads it again. On Wayland a client cannot raise its own window or another one; a KWin script can,
+// because KWin is the one that decides who gets the focus.
+//
+//   the PID placeholder    a process id: the window of that process (Konsole); 0 to match by class instead.
+//   the CLASS placeholder  a window class (code-oss, claude-desktop), matched without regard to case against the window's
+//                          resourceClass, resourceName and desktopFileName; empty to match by process id.
+//
+// Of several matching windows the one highest in the stacking order is used. It is un-minimized, its virtual desktop is
+// switched to when it lives on another one, and it becomes the active window. The one line it prints (to KWin's journal)
+// says what it found.
+(function () {
+    var pid = @PID@;
+    var wanted = "@CLASS@";
+    var name = wanted.toLowerCase();
+
+    function matches(w) {
+        if (!w || !w.normalWindow) return false;
+        if (pid > 0 && w.pid === pid) return true;
+        if (name === "") return false;
+        var names = [w.resourceClass, w.resourceName, w.desktopFileName];
+        for (var i = 0; i < names.length; i++) {
+            if (String(names[i]).toLowerCase() === name) return true;
+        }
+        return false;
+    }
+
+    // stackingOrder runs from the bottom to the top, so the last match is the one in front
+    var list = workspace.stackingOrder || workspace.windowList();
+    var target = null;
+    for (var i = 0; i < list.length; i++) {
+        if (matches(list[i])) target = list[i];
+    }
+    if (target === null) {
+        print("clawd-panel raise: no window for pid " + pid + ", class '" + wanted + "'");
+        return;
+    }
+
+    var wasActive = workspace.activeWindow === target;
+    if (target.minimized) target.minimized = false;
+    try {
+        if (!target.onAllDesktops && target.desktops.length > 0 && target.desktops.indexOf(workspace.currentDesktop) < 0)
+            workspace.currentDesktop = target.desktops[0];
+    } catch (e) {}
+    try { workspace.raiseWindow(target); } catch (e) {}
+    workspace.activeWindow = target;
+    print("clawd-panel raise: " + target.resourceClass + " pid " + target.pid + ", active before " + wasActive +
+          ", after " + (workspace.activeWindow === target));
+})();

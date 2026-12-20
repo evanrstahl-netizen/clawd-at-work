@@ -1,0 +1,43 @@
+#!/bin/bash
+# clawd-launch: start a program detached, in a transient systemd scope of its own.
+#
+#   clawd-launch <program> [arguments...]
+#
+# The widget's commands (and the scripts they run) are children of plasmashell, so a program started from them, even
+# through `setsid -f`, stays in plasmashell's cgroup, plasma-plasmashell.service, which systemd kills as a whole
+# (KillMode=control-group) when plasmashell is restarted or crashes. Every program the widget starts for you to keep
+# using (Konsole windows and tabs, Code, Dolphin) therefore goes through this one script, which runs it as
+#
+#   systemd-run --user --scope --collect --slice=app.slice --quiet -- <program> [arguments...]
+#
+# so it lives in its own `run-*.scope` under app.slice, like an application started from the launcher. A scope is not a
+# service: systemd-run puts the process into the new scope and then runs the program as that same process, so the
+# environment, the working folder and the umask are the caller's, and the program is not a child of anything that
+# stops with plasmashell. Without systemd-run (not installed) the program is started with `setsid -f` alone, as the
+# widget did before; a systemd-run that is installed but fails cannot be told from a program that fails, and starts
+# nothing.
+#
+# The program is detached: it has its own session, no stdin, and no stdout or stderr, and this script does not wait
+# for it. Nothing is printed on success.
+#
+# Exit codes (as clawd-service): 0 started; 2 usage error (one `usage:` line on stderr); 3 cannot (one line on stderr).
+# No umask here: this script creates no files, and the program must inherit the user's own umask.
+
+die() {
+    printf '%s\n' "$1" >&2
+    exit "${2:-3}"
+}
+
+if (( $# == 0 )) || [[ $1 == -* || -z $1 ]]; then
+    echo 'usage: clawd-launch <program> [arguments...]' >&2
+    exit 2
+fi
+command -v -- "$1" > /dev/null || die "$1 not found"
+
+if command -v systemd-run > /dev/null; then
+    setsid -f systemd-run --user --scope --collect --slice=app.slice --quiet -- "$@" < /dev/null > /dev/null 2>&1 \
+        || die "could not start $1"
+else
+    setsid -f "$@" < /dev/null > /dev/null 2>&1 || die "could not start $1"
+fi
+exit 0

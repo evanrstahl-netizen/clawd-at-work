@@ -1,0 +1,279 @@
+#!/bin/bash
+# clawd-service: the buttons of the widget's Services section.
+#
+#   clawd-service open|start|stop <id> [--force]
+#
+# <id> is the "id" of an entry of the "services" list in ${CLAWD_CONFIG_DIR:-~/.config/clawd-panel}/services.json
+# (config/services.example.json is the template install.sh copies there). Nothing in this script knows a service by name.
+#
+#   open    xdg-open the address: the first line its "url_command" prints when that gives one, else its "url"
+#   start   a new Konsole tab (a new window when Konsole's single-process option is off, its default) that runs the
+#           entry's "start" command line, or opens its "konsole_profile" when that profile is installed
+#   stop    systemctl --user stop <the unit clawd-status reports>
+#
+# What an entry may hold: id, name, unit (a glob of systemd user unit names), start (an array: the program and its arguments),
+# konsole_profile, url, busy_command (an array; prints one non-negative integer, the jobs running or queued),
+# status_command (an array; prints one line of status text), status_cache_seconds, labels, status_replaces_busy_text,
+# ask_before_start_if_running (a list of ids), ask_before_start_reason and url_command (an array; prints the address to open;
+# only `open` runs it, cut off by timeout, and what it prints is untrusted: only a plain http or https address is opened). The
+# options clawd-status alone reads (the cache, the labels, the reason, the flag) are parsed here and ignored. The values are
+# data: they are read with jq, never evaluated, and every word of a start command reaches Konsole as one argument. A leading
+# `~/` in a word of an array is the home folder; nothing else is expanded. A value of the wrong type, a word with a control
+# character in it, a program name that starts with `-`, a unit pattern that is not made of unit-name characters and `*?[]`,
+# a file that is not JSON, an entry with an invalid or repeated id, and every entry after the eighth count as not there.
+#
+# The state of the services comes from `clawd-status services`, found beside this script (through symlinks too), so the
+# probes are not repeated here. Konsole is started through clawd-launch (also beside this script): detached, in a transient
+# systemd scope of its own, so it outlives this command and a plasmashell restart.
+#
+# Exit codes (the widget's contract):
+#   0  done; nothing on stdout
+#   2  usage error; one `usage:` line on stderr (an action that is not open|start|stop, an id that is not [a-z0-9-]+, ...)
+#   3  cannot: one line on stderr says why (unknown service, not running, already running, not configured, a file missing, ...)
+#   4  needs the user's confirmation: one line on stdout, and the widget asks, then runs it again with --force
+#        busy <n>        stop while the entry's busy_command says <n> jobs are running or queued
+#        busy unknown    stop while the entry has a busy_command that fails, times out or prints something else
+#        running <id>    start while the service <id>, listed in ask_before_start_if_running, is running
+# --force passes those checks; it does not start something that is already running, and it never makes `stop` touch a unit
+# that does not match the entry's own "unit" pattern. A service with no busy_command is stopped without asking.
+
+# No umask here: this script creates no files, and the Konsole tab it starts must inherit the user's own umask.
+
+die() {
+    printf '%s\n' "$1" >&2
+    exit "${2:-3}"
+}
+
+usage() {
+    echo 'usage: clawd-service open|start|stop <id> [--force]' >&2
+    exit 2
+}
+
+force=false
+words=()
+for arg in "$@"; do
+    case $arg in
+        --force) [[ $force == true ]] && usage; force=true ;;
+        -* | '') usage ;;
+        *) words+=("$arg") ;;
+    esac
+done
+(( ${#words[@]} == 2 )) || usage
+action=${words[0]}
+target=${words[1]}
+case $action in
+    open | start | stop) ;;
+    *) usage ;;
+esac
+id_re='^[a-z0-9][a-z0-9-]{0,31}$'
+[[ $target =~ $id_re ]] || usage
+
+self=$(readlink -f -- "${BASH_SOURCE[0]}")
+status_bin=${self%/*}/clawd-status
+
+# --- services.json ---
+
+config_file=${CLAWD_CONFIG_DIR:-$HOME/.config/clawd-panel}/services.json
+config_shown=$config_file
+[[ $config_file == "$HOME"/* ]] && config_shown="~/${config_file#"$HOME"/}"
+
+# One jq run does all of the checking (clawd-status reads the same file the same way): the valid entries, first the count, then
+# per entry id, name, unit, url, konsole_profile, the cache seconds, the two labels, the start reason, the replace flag and the lists
+# start, busy_command, status_command, ask_before_start_if_running and url_command (each a count and then its words), one value per line, which is why a word with a control
+# character in it is dropped. The arrays svc_* hold the entries; a list is its words joined by $'\x1f'.
+read -r -d '' cfg_program <<'JQ'
+def sane: type == "string" and length > 0 and length <= 4096 and (explode | any(. < 32 or . == 127) | not);
+def tilde: if . == "~" then $home elif startswith("~/") then $home + .[1:] else . end;
+def text($max): if sane and length <= $max then . else "" end;
+def glob: if sane and test("^[A-Za-z0-9:_.@\\\\*?\\[\\]][-A-Za-z0-9:_.@\\\\*?\\[\\]]*$") then . else "" end;
+def web: if sane and test("^https?://[A-Za-z0-9._:\\[\\]-]+(/[^\\s]*)?$") then . else "" end;
+def argv: if type == "array" and length >= 1 and length <= 64 and all(.[]; sane) and (.[0] | startswith("-") | not)
+          then map(tilde) else [] end;
+def idok: type == "string" and length <= 32 and test("^[a-z0-9][a-z0-9-]*$");
+def ids: if type == "array" then [.[] | select(idok)] | .[0:8] else [] end;
+def plain($max): if type == "string" then ((split("\n") | .[0] // "") | explode | map(select(. >= 32 and . != 127)) | .[0:$max] | implode
+                 | if test("^\\s*$") then "" else . end) else "" end;
+def seconds: if type == "number" and . >= 0 and . == floor then (if . > 3600 then 3600 else . end) else 0 end;
+def list($a): ($a | length), $a[];
+(if length == 1 and (.[0] | type) == "object" then .[0] else {} end) as $doc
+| ($doc.services | if type == "array" then . else [] end) as $entries
+| (reduce $entries[] as $e ({seen: {}, out: []};
+     if ($e | type) == "object" and ($e.id | idok) and (.seen[$e.id] | not) and (.out | length) < 8
+     then .seen[$e.id] = true | .out += [$e] else . end) | .out) as $svc
+| ($svc | length),
+  ($svc[] | . as $e | ($e.labels | if type == "object" then . else {} end) as $l
+    | $e.id, (($e.name | text(60)) as $n | if $n == "" then $e.id else $n end), ($e.unit | glob), ($e.url | web), ($e.konsole_profile | text(200)),
+      ($e.status_cache_seconds | seconds), ($l.running | plain(40)), ($l.stopped | plain(40)), ($e.ask_before_start_reason | plain(80)),
+      (if $e.status_replaces_busy_text == true then "1" else "0" end),
+      list($e.start | argv), list($e.busy_command | argv), list($e.status_command | argv), list($e.ask_before_start_if_running | ids),
+      list($e.url_command | argv))
+JQ
+
+svc_count=0 svc_id=() svc_name=() svc_unit=() svc_url=() svc_profile=() svc_start=() svc_busy=() svc_ask=() svc_urlcmd=()
+read_services() {
+    local out n p i j k w
+    local sep=$'\x1f'
+    local -a f=() id=() name=() unit=() url=() profile=() start=() busy=() status=() ask=() urlcmd=()
+    [[ -r $config_file ]] || return 0
+    out=$(jq -sr --arg home "$HOME" "$cfg_program" "$config_file" 2> /dev/null) || return 0
+    mapfile -t f <<< "$out"
+    [[ ${f[0]} =~ ^[0-9]+$ ]] || return 0
+    n=${f[0]}
+    p=1
+    for (( i = 0; i < n; i++ )); do
+        id[i]=${f[p]} name[i]=${f[p+1]} unit[i]=${f[p+2]} url[i]=${f[p+3]} profile[i]=${f[p+4]}
+        p=$((p + 10))          # (what clawd-status alone needs follows: cache seconds, two labels, the start reason, a flag)
+        for k in start busy status ask urlcmd; do
+            [[ ${f[p]} =~ ^[0-9]+$ ]] || return 0
+            w=${f[p]}
+            local -n _list=$k
+            _list[i]=
+            for (( j = 1; j <= w; j++ )); do _list[i]+=${_list[i]:+$sep}${f[p+j]}; done
+            unset -n _list
+            p=$((p + 1 + w))
+        done
+    done
+    (( p == ${#f[@]} )) || return 0
+    svc_count=$n svc_id=("${id[@]}") svc_name=("${name[@]}") svc_unit=("${unit[@]}") svc_url=("${url[@]}")
+    svc_profile=("${profile[@]}") svc_start=("${start[@]}") svc_busy=("${busy[@]}") svc_ask=("${ask[@]}") svc_urlcmd=("${urlcmd[@]}")
+}
+
+# an address: http or https, a host, then anything without a blank (the string goes to xdg-open, which opens what it is given)
+url_re='^https?://[]A-Za-z0-9._:[-]+(/[^[:space:]]*)?$'
+
+# program_found <word>: whether the first word of a command line can be run (a path with a slash, or a name on PATH)
+program_found() {
+    if [[ $1 == */* ]]; then [[ -f $1 && -x $1 ]]; else command -v -- "$1" > /dev/null; fi
+}
+
+read_services
+at=-1
+for (( i = 0; i < svc_count; i++ )); do
+    [[ ${svc_id[i]} == "$target" ]] && at=$i
+done
+(( at >= 0 )) || die 'unknown service'
+name=${svc_name[at]}
+
+# --- what is running (from clawd-status) ---
+
+running=false unit='' busy=-1 busy_known=false running_ids=''
+
+# Sets running, unit, busy and busy_known for the target, and running_ids (the ids of every running service, separated by spaces).
+read_status() {
+    local out
+    [[ -x $status_bin ]] || die 'clawd-status not found'
+    out=$(timeout -k 1 20 "$status_bin" services < /dev/null 2> /dev/null) || die 'could not read the service state'
+    local -a f=()
+    mapfile -t f < <(jq -r --arg id "$target" '
+        def clean: if type == "string" then gsub("[\\x00-\\x1f\\x7f]"; " ") else "" end;
+        if (.services | type) == "array" then
+          ((.services | map(select(type == "object" and .id == $id)) | .[0]) // {}) as $s
+          | ($s.running == true), ($s.unit | clean),
+            (if ($s.busy | type) == "number" and $s.busy >= 0 then ($s.busy | floor) else -1 end), ($s.busy_known == true),
+            ([.services[] | select(type == "object" and .running == true) | .id | clean] | join(" "))
+        else empty end' <<< "$out" 2> /dev/null)
+    (( ${#f[@]} == 5 )) || die 'could not read the service state'
+    running=${f[0]} unit=${f[1]} busy=${f[2]} busy_known=${f[3]} running_ids=${f[4]}
+}
+
+# --- opening a Konsole tab ---
+
+# open_tab <konsole arguments...>: Konsole with those arguments, through clawd-launch (detached, in its own scope)
+open_tab() {
+    local launch=${self%/*}/clawd-launch err
+    [[ -x $launch ]] || die 'clawd-launch not found'
+    err=$("$launch" konsole "$@" 2>&1 < /dev/null) || die "${err:-could not start konsole}"
+}
+
+case $action in
+    open)
+        # The address: what the entry's url_command prints (its first line) while it gives one, else the entry's url. The
+        # command's output is untrusted: only an http:// or https:// address of at most 2048 characters, with no blank and no
+        # control character in it, is opened (blanks around the line are ignored); anything else is an error, not a fallback.
+        # A command that fails, hangs (it is cut off by `timeout`) or prints nothing counts as giving no address.
+        url=''
+        have_command=false
+        url_words=()
+        IFS=$'\x1f' read -r -a url_words <<< "${svc_urlcmd[at]}"
+        if (( ${#url_words[@]} )); then
+            have_command=true
+            cmd_timeout=${CLAWD_COMMAND_TIMEOUT:-3}
+            [[ $cmd_timeout =~ ^[0-9]{1,3}$ ]] && (( 10#$cmd_timeout > 0 )) || cmd_timeout=3
+            if out=$(timeout -k 1 "$cmd_timeout" "${url_words[@]}" < /dev/null 2> /dev/null); then
+                line=${out%%$'\n'*}
+                line=${line#"${line%%[![:space:]]*}"}
+                line=${line%"${line##*[![:space:]]}"}
+                if [[ -n $line ]]; then
+                    [[ ${#line} -le 2048 && $line =~ $url_re && $line != *[[:cntrl:]]* ]] || die 'the address command printed no web address'
+                    url=$line
+                fi
+            fi
+        fi
+        [[ -n $url ]] || url=${svc_url[at]}
+        if [[ -z $url ]]; then
+            [[ $have_command == true ]] && die 'the address command gave no address'
+            die "no address configured, edit $config_shown"
+        fi
+        timeout -k 1 15 xdg-open "$url" < /dev/null > /dev/null 2>&1
+        rc=$?
+        # 124: still running after 15 s, which is a browser that is starting, not one that failed
+        (( rc == 0 || rc == 124 )) || die 'xdg-open could not open the address'
+        ;;
+
+    start)
+        # a Konsole profile is used when services.json names one that is installed (a name, never a path); otherwise the
+        # entry's own start command line
+        profile=''
+        cfg_profile=${svc_profile[at]}
+        if [[ -n $cfg_profile && $cfg_profile != */* && $cfg_profile != -* ]] \
+            && [[ -f ${CLAWD_KONSOLE_DIR:-$HOME/.local/share/konsole}/$cfg_profile.profile ]]; then
+            profile=$cfg_profile
+        fi
+        start_line=()
+        IFS=$'\x1f' read -r -a start_line <<< "${svc_start[at]}"
+        [[ -n $profile ]] || (( ${#start_line[@]} )) || die "no start command configured, edit $config_shown"
+        read_status
+        [[ $running == true ]] && die 'already running'
+        if [[ $force != true ]]; then
+            # a service that must not run beside this one: ask first
+            IFS=$'\x1f' read -r -a others <<< "${svc_ask[at]}"
+            for other in "${others[@]}"; do
+                [[ $other == "$target" ]] && continue
+                if [[ " $running_ids " == *" $other "* ]]; then
+                    echo "running $other"
+                    exit 4
+                fi
+            done
+        fi
+        if [[ -n $profile ]]; then
+            open_tab --new-tab --profile "$profile"
+        else
+            program_found "${start_line[0]}" || die "start command not found: ${start_line[0]}"
+            open_tab --new-tab -e "${start_line[@]}"
+        fi
+        ;;
+
+    stop)
+        read_status
+        unit_re='^[-A-Za-z0-9:_.@\\]+$'   # what systemd allows, as clawd-status checks it
+        [[ $running == true && -n $unit ]] || die 'not running'
+        # only ever a unit of the entry that was asked for, whatever the status says: one that matches its own pattern
+        glob=${svc_unit[at]}
+        [[ -n $glob ]] || die "no unit pattern configured, edit $config_shown"
+        # shellcheck disable=SC2053  # the pattern is meant to be a glob
+        [[ $unit == $glob && $unit =~ $unit_re ]] || die 'not stopping a unit that is not one of the service'\''s own'
+        if [[ -n ${svc_busy[at]} && $force != true ]]; then
+            # a job must never be stopped by accident: with the count unreadable the zero is no answer
+            if [[ $busy_known != true ]]; then
+                echo 'busy unknown'
+                exit 4
+            fi
+            if (( busy > 0 )); then
+                echo "busy $busy"
+                exit 4
+            fi
+        fi
+        timeout -k 5 100 systemctl --user stop "$unit" < /dev/null > /dev/null 2>&1 || die 'systemctl could not stop it'
+        ;;
+esac
+exit 0

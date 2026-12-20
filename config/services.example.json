@@ -1,0 +1,32 @@
+{
+  "services": [
+    {
+      "id": "render",
+      "name": "Render server",
+      "unit": "render-server-*.service",
+      "start": ["~/apps/render-server/run.sh"],
+      "konsole_profile": "",
+      "url": "http://127.0.0.1:8000",
+      "busy_command": ["~/apps/render-server/queue-length.sh"],
+      "status_command": ["~/apps/render-server/queue-summary.sh"],
+      "status_replaces_busy_text": true
+    },
+    {
+      "id": "model",
+      "name": "Model server",
+      "unit": "model-server-*",
+      "start": ["~/apps/model-server/run-server.sh", "--model", "~/models/your-model.bin"],
+      "ask_before_start_if_running": ["render"],
+      "ask_before_start_reason": "both want the same GPU"
+    },
+    {
+      "id": "docs",
+      "name": "Docs preview",
+      "url": "http://127.0.0.1:8001",
+      "url_command": ["~/apps/docs-preview/address.sh"],
+      "status_command": ["~/apps/docs-preview/changes.sh"],
+      "status_cache_seconds": 300,
+      "labels": {"running": "Preview up", "stopped": "Preview down"}
+    }
+  ]
+}

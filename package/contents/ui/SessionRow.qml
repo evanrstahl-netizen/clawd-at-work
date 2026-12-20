@@ -1,0 +1,164 @@
+// One session in the list.
+// The header shows state dot, project, account label in its colour, the detail (elided), and the state with
+// its age. Clicking the header expands the row to the three actions. The roles come from Backend's model.
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls as QQC2
+import "../code/format.mjs" as Format
+import "../code/theme.mjs" as Theme
+
+Item {
+    id: row
+
+    required property string sid
+    required property string project
+    required property string cwd
+    required property string sstate
+    required property string detail
+    required property real ageS
+    required property string host
+    required property string acctLabel
+    required property string acctColor
+
+    property bool expanded: false
+
+    signal toggled()
+    signal goClicked()
+    signal codeClicked()
+    signal folderClicked()
+
+    readonly property color stateTint: Format.stateColor(sstate)
+
+    implicitWidth: Theme.sizes.scene
+    implicitHeight: header.height + (expanded ? actions.height + Theme.gaps.medium : 0)
+    height: implicitHeight
+
+    Rectangle {
+        anchors.fill: parent
+        radius: Theme.radii.panel
+        color: row.expanded ? Theme.colors.rowSelected : (header.hovered ? Theme.colors.rowHover : "transparent")
+    }
+
+    QQC2.AbstractButton {
+        id: header
+        objectName: "rowHeader"
+        x: 0
+        y: 0
+        width: row.width
+        height: Theme.sizes.row
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        leftPadding: Theme.gaps.large
+        rightPadding: Theme.gaps.large
+        onClicked: row.toggled()
+
+        Accessible.role: Accessible.Button
+        Accessible.name: row.project + ", " + row.acctLabel + " account, " + Format.stateLabel(row.sstate) + ": " + row.detail
+        Accessible.description: row.expanded ? "Hide actions" : "Show actions"
+
+        background: Item {
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -Theme.sizes.focusRing
+                radius: Theme.radii.panel + Theme.sizes.focusRing
+                color: "transparent"
+                border.width: Theme.sizes.focusRing
+                border.color: Theme.colors.accent
+                visible: header.visualFocus
+            }
+        }
+
+        contentItem: RowLayout {
+            spacing: Theme.gaps.large
+
+            Rectangle {
+                objectName: "rowDot"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: Theme.sizes.dot
+                Layout.preferredHeight: Theme.sizes.dot
+                radius: Theme.sizes.dot / 2
+                color: row.stateTint
+            }
+            Text {
+                objectName: "rowProject"
+                textFormat: Text.PlainText
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: 150
+                text: row.project
+                elide: Text.ElideRight
+                color: Theme.colors.text
+                font.pixelSize: Theme.fonts.name
+                font.weight: Font.DemiBold
+            }
+            Text {
+                objectName: "rowAccount"
+                textFormat: Text.PlainText
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: 70
+                text: row.acctLabel
+                elide: Text.ElideRight
+                color: row.acctColor
+                font.pixelSize: Theme.fonts.caption
+                font.weight: Font.DemiBold
+            }
+            Text {
+                objectName: "rowDetail"
+                textFormat: Text.PlainText
+                Layout.alignment: Qt.AlignVCenter
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: row.detail
+                elide: Text.ElideRight
+                color: Theme.colors.textSecondary
+                font.pixelSize: Theme.fonts.secondary
+            }
+            ColumnLayout {
+                objectName: "rowState"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: 72
+                spacing: Theme.gaps.small
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    text: Format.stateLabel(row.sstate)
+                    color: row.stateTint
+                    font.pixelSize: Theme.fonts.caption
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    text: Format.formatAge(row.ageS)
+                    color: Theme.colors.textMuted
+                    font.pixelSize: Theme.fonts.caption
+                }
+            }
+        }
+    }
+
+    Row {
+        id: actions
+        objectName: "rowActions"
+        visible: row.expanded
+        x: Theme.gaps.large + Theme.sizes.dot + Theme.gaps.large   // under the project name
+        y: header.height
+        height: Theme.sizes.control
+        spacing: Theme.gaps.medium
+
+        ActionButton {
+            text: "Go to session"
+            primary: true
+            onClicked: row.goClicked()
+        }
+        ActionButton {
+            text: "Open in Code"
+            onClicked: row.codeClicked()
+        }
+        ActionButton {
+            text: "Open folder"
+            onClicked: row.folderClicked()
+        }
+    }
+}

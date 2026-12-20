@@ -1,0 +1,10 @@
+#!/bin/bash
+# Stand-in for bin/clawd-new-session in the widget's QML tests. `list` prints $FAKE_WIDGET_DIR/profiles.txt; every
+# call is appended to $FAKE_WIDGET_DIR/calls.log as "clawd-new-session <arguments>".
+: "${FAKE_WIDGET_DIR:?}"
+printf 'clawd-new-session %s\n' "$*" >> "$FAKE_WIDGET_DIR/calls.log"
+case $1 in
+    list) [[ -f $FAKE_WIDGET_DIR/profiles.txt ]] && cat "$FAKE_WIDGET_DIR/profiles.txt" ;;
+    open) [[ -f $FAKE_WIDGET_DIR/open.rc ]] && exit "$(< "$FAKE_WIDGET_DIR/open.rc")" ;;
+esac
+exit 0

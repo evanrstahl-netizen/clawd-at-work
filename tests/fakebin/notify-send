@@ -1,0 +1,10 @@
+#!/bin/bash
+# Stand-in for notify-send in tests (PATH starts with tests/fakebin): never shows anything.
+# Appends its argv as one JSON line to $FAKE_NOTIFY_LOG.
+#   FAKE_NOTIFY_SLEEP   stay alive that many seconds (the real one waits for the user's answer)
+#   FAKE_NOTIFY_ACTION  print it on stdout, as the real one does for a chosen --action
+: "${FAKE_NOTIFY_LOG:?}"
+jq -cn '$ARGS.positional' --args -- "$@" >> "$FAKE_NOTIFY_LOG"
+[[ -z $FAKE_NOTIFY_SLEEP ]] || sleep "$FAKE_NOTIFY_SLEEP"
+[[ -z $FAKE_NOTIFY_ACTION ]] || printf '%s\n' "$FAKE_NOTIFY_ACTION"
+exit 0

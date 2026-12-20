@@ -1,0 +1,200 @@
+#!/bin/bash
+# clawd-go: take the user to a Claude Code session. The widget runs it when a session's Clawd or row is clicked, and
+# the hook's desktop notification runs it from its "Go to session" action.
+#
+#   clawd-go [--] <session_id>
+#
+# Exits 0 once the session's window is in front. When it cannot, it exits 3 and prints one line on stderr that says why
+# (the widget shows it): unknown session, tab closed, Konsole not running, ... Exit 2 is a usage error. It prints
+# nothing on success. The session id is read as an id even when it starts with "-" (so `clawd-go "$sid"` is safe), and
+# it must match [A-Za-z0-9_-]{1,128} before it is used in a path.
+#
+# What it does depends on the session file's `host`:
+#   konsole  the file's konsole.service / .window / .session name the tab on D-Bus (Konsole's KONSOLE_DBUS_* variables).
+#            It asks Konsole's window for its sessionList; if the tab is not there it looks through the other windows of
+#            the same Konsole (a tab can be moved to another window), then selects the tab with setCurrentSession, then
+#            raises the Konsole window (the one owned by Konsole's pid). Nothing is selected or raised unless the tab is
+#            found, so a closed tab never opens or focuses an unrelated one.
+#   code     raises the Code - OSS window (class code-oss).
+#   desktop  raises the Claude desktop app's window (class claude-desktop).
+#   other    nowhere to go: exit 3.
+#
+# Raising a window is not something a Wayland client may do, so it goes through KWin: kwin/raise.js.in is filled in with
+# the pid or class, written to a temporary file in the state folder, loaded as the script "clawdraise"
+# (org.kde.kwin.Scripting.loadScript), run (start) and unloaded (unloadScript); the file is deleted afterwards. On KWin
+# 6.8.4 `start` has run the script by the time it returns (an immediate unload still printed from the script, 3 of 3), so
+# there is no wait by default; CLAWD_RAISE_WAIT=<seconds> adds one before the unload for a KWin that reads the file late.
+# A script left loaded by a run that was killed makes loadScript answer -1: it is unloaded and loaded again.
+#
+# Everything outside is found through PATH: qdbus6, timeout, jq, mktemp. Variables: CLAWD_STATE_DIR (default
+# ~/.local/state/clawd-panel), CLAWD_DBUS_TIMEOUT (seconds per D-Bus call, default 5), CLAWD_RAISE_WAIT (default 0).
+
+umask 077
+
+die() {
+    printf '%s\n' "$1" >&2
+    exit "${2:-3}"
+}
+
+usage() {
+    echo 'usage: clawd-go <session_id>' >&2
+    exit 2
+}
+
+[[ ${1-} == -- ]] && shift
+(( $# == 1 )) || usage
+sid=$1
+sid_re='^[A-Za-z0-9_-]{1,128}$'
+[[ $sid =~ $sid_re ]] || die 'not a session id' 2
+
+state_dir=${CLAWD_STATE_DIR:-$HOME/.local/state/clawd-panel}
+dbus_timeout=${CLAWD_DBUS_TIMEOUT:-5}
+raise_wait=${CLAWD_RAISE_WAIT:-0}
+self=$(readlink -f -- "${BASH_SOURCE[0]}")
+template=${self%/*}/../kwin/raise.js.in
+
+# --- the session file ---
+
+file=$state_dir/sessions/$sid.json
+[[ -f $file ]] || die 'unknown session'
+
+# host, then the three Konsole addresses, one per line; control characters (newlines too) become spaces so a field is a line
+fields=()
+mapfile -t fields < <(jq -r '
+    def s: if type == "string" then gsub("[\\x00-\\x1f\\x7f]"; " ") else "" end;
+    if type != "object" then empty else
+      (.host | s),
+      ((.konsole | if type == "object" then . else {} end) | (.service | s), (.window | s), (.session | s))
+    end' < "$file" 2> /dev/null)
+(( ${#fields[@]} == 4 )) || die 'unreadable session file'
+host=${fields[0]}
+kservice=${fields[1]}
+kwindow=${fields[2]}
+ksession=${fields[3]}
+
+# --- D-Bus ---
+
+# one call, cut off after CLAWD_DBUS_TIMEOUT seconds (and killed 1 s later if it ignores that); exit 124 means it hung
+dbus() {
+    timeout -k 1 "$dbus_timeout" qdbus6 "$@" < /dev/null 2> /dev/null
+}
+
+# does the sessionList output $1 hold the session number $2 as a whole line?
+has_session() {
+    local line
+    while IFS= read -r line; do
+        line=${line//[[:space:]]/}
+        [[ $line == "$2" ]] && return 0
+    done <<< "$1"
+    return 1
+}
+
+# Sets win to the window of the Konsole service that holds session $1. Dies when Konsole is gone or the tab is.
+find_tab() {
+    local n=$1 list rc w tree
+    list=$(dbus "$kservice" "$kwindow" org.kde.konsole.Window.sessionList)
+    rc=$?
+    if (( rc == 0 )) && has_session "$list" "$n"; then
+        win=$kwindow
+        return 0
+    fi
+    # The tab is not in the recorded window: it may have moved to another window of the same Konsole, and the recorded
+    # window may be gone altogether. The object list says whether Konsole is there at all and which windows it has.
+    if ! tree=$(dbus "$kservice"); then
+        (( rc == 124 )) && die 'Konsole not responding'
+        die 'Konsole not running'
+    fi
+    local win_re='^/Windows/[0-9]{1,9}$'
+    while IFS= read -r w; do
+        [[ $w =~ $win_re && $w != "$kwindow" ]] || continue
+        list=$(dbus "$kservice" "$w" org.kde.konsole.Window.sessionList) || continue
+        if has_session "$list" "$n"; then
+            win=$w
+            return 0
+        fi
+    done <<< "$tree"
+    die 'tab closed'
+}
+
+# --- raising a window through KWin ---
+
+kwin_pid=0
+kwin_class=''
+tmp_script=''
+loaded=false
+
+cleanup() {
+    # a script still loaded would make every later raise fail with "already loaded"
+    $loaded && dbus org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript clawdraise > /dev/null
+    [[ -n $tmp_script ]] && rm -f -- "$tmp_script"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# raise_window: needs kwin_pid (a process id, or 0) and kwin_class (a window class, or empty)
+raise_window() {
+    local text id
+    [[ -r $template ]] || die 'could not raise the window: kwin/raise.js.in is missing'
+    text=$(< "$template")
+    text=${text//@PID@/$kwin_pid}
+    text=${text//@CLASS@/$kwin_class}
+    mkdir -p -- "$state_dir" && tmp_script=$(mktemp --suffix=.js "$state_dir/.raise.XXXXXX") ||
+        die 'could not raise the window: no place for the script'
+    printf '%s\n' "$text" > "$tmp_script" || die 'could not raise the window: no place for the script'
+
+    id=$(dbus org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$tmp_script" clawdraise) ||
+        die 'could not raise the window: KWin did not take the script'
+    if [[ $id == -1 ]]; then
+        # "clawdraise" is already loaded: a run that was killed between load and unload left it there
+        dbus org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript clawdraise > /dev/null
+        id=$(dbus org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$tmp_script" clawdraise) ||
+            die 'could not raise the window: KWin did not take the script'
+    fi
+    [[ $id =~ ^[0-9]+$ ]] || die 'could not raise the window: KWin refused the script'
+    loaded=true
+
+    dbus org.kde.KWin /Scripting org.kde.kwin.Scripting.start > /dev/null || die 'could not raise the window: KWin did not run the script'
+    [[ $raise_wait == 0 ]] || sleep "$raise_wait"   # see the header: not needed on KWin 6.8.4
+    loaded=false
+    dbus org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript clawdraise > /dev/null
+}
+
+# --- by host ---
+
+case $host in
+    konsole)
+        service_re='^(org\.kde\.konsole-[0-9]{1,10}|:[0-9]{1,10}\.[0-9]{1,10})$'
+        window_re='^/Windows/[0-9]{1,9}$'
+        session_re='^/Sessions/([0-9]{1,9})$'
+        [[ $kservice =~ $service_re && $kwindow =~ $window_re && $ksession =~ $session_re ]] ||
+            die 'session has no usable Konsole tab address'
+        number=$((10#${BASH_REMATCH[1]}))
+        win=''
+        find_tab "$number"
+        dbus "$kservice" "$win" org.kde.konsole.Window.setCurrentSession "$number" > /dev/null ||
+            die 'could not switch to the tab'
+        # the Konsole process: org.kde.konsole-<pid> says it; Konsole's unique name (":1.67", what its own
+        # KONSOLE_DBUS_SERVICE holds) does not, so the bus is asked
+        pid_re='^org\.kde\.konsole-([0-9]+)$'
+        if [[ $kservice =~ $pid_re ]]; then
+            kwin_pid=$((10#${BASH_REMATCH[1]}))
+        else
+            kwin_pid=$(dbus org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID "$kservice")
+            [[ $kwin_pid =~ ^[1-9][0-9]{0,9}$ ]] || die 'tab selected, but Konsole'\''s process was not found'
+        fi
+        raise_window
+        ;;
+    code)
+        kwin_class=code-oss
+        raise_window
+        ;;
+    desktop)
+        kwin_class=claude-desktop
+        raise_window
+        ;;
+    *)
+        die 'this session is not in Konsole, Code or the Claude app: nowhere to go'
+        ;;
+esac
+exit 0

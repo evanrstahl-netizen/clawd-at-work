@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Renders the README's pictures (docs/images/) from the widget's own QML, with invented data.
+
+    python3 tools/make_screenshots.py [scene ...]
+
+Scenes: popup (popup.png, new-session.png, confirm.png), header (header.png), office (office.gif), stations (stations.png), sky (sky.png),
+panel (panel-icon.png, panel-icon.gif), poses (poses.png). With no argument every scene is rendered.
+
+How it works. A temporary folder gets a copy of package/contents (ui, code, images) with a paths.js that points `binDir`
+at tools/screenshots/fakebin, whose scripts print canned JSON instead of reading ~/.local/state/clawd-panel or running
+a real service (the same idea as tests/test_widget_qml.py). The QML files in tools/screenshots/qml build the real Popup, Office
+and CompactClawd on that copy and save what they draw with Item.grabToImage, under `qml` with the offscreen platform and
+Qt Quick's software renderer: no desktop session is needed and nothing outside the temporary folder is touched. ffmpeg and
+ImageMagick then crop, enlarge (nearest neighbour only) and label the grabs and assemble the GIFs. Nothing in a picture is
+drawn by hand: every pixel of the widget comes from its QML.
+
+The data is made up: no real project names, folders or accounts. Needs: Qt 6's `qml` with the plasma5support QML module,
+ffmpeg and ImageMagick (`magick`).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SHOTS = ROOT / "tools" / "screenshots"
+IMAGES = Path(os.environ.get("CLAWD_SHOT_OUT") or ROOT / "docs" / "images")   # CLAWD_SHOT_OUT: write somewhere else
+PACKAGE = ROOT / "package" / "contents"
+
+QML_CANDIDATES = ("/usr/lib/qt6/bin/qml", "/usr/lib64/qt6/bin/qml", "/usr/lib/qt6/bin/qml6", "qml6", "qml")
+PLASMA5SUPPORT = Path("/usr/lib/qt6/qml/org/kde/plasma/plasma5support")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The invented data
+# ---------------------------------------------------------------------------------------------------------------------
+
+NOW = 1_800_000_000  # a fixed "now" (epoch seconds); only ages are ever shown
+ACCOUNTS = {"Personal": "#ffe08a", "Work": "#5aa9e6"}  # config/accounts.default.json
+RANK = {"waiting": 5, "error": 4, "working": 3, "done": 2, "ready": 1, "idle": 0}
+
+
+def session(sid, project, account, state, detail, age, activity="none", subagents=0, stop_pending=False):
+    """One entry of `clawd-status sessions`: the session file the hook writes, plus station, rank and age_s."""
+    shown = "idle" if state == "done" and age >= 600 else state
+    if shown != "working":
+        station = shown
+    elif subagents > 0:
+        station = "meeting"
+    else:
+        station = activity if activity in ("think", "read", "write", "bash", "web") else "think"
+    return {
+        "session_id": sid,
+        "cwd": f"/home/user/projects/{project}",
+        "project": project,
+        "state": shown,
+        "activity": activity,
+        "detail": detail,
+        "since": NOW - age,
+        "turn_started": NOW - age - 200,
+        "subagents": subagents,
+        "subagent_ids": [f"agent-{i}" for i in range(subagents)],
+        "subagent_started": [NOW - age] * subagents,
+        "stop_pending": stop_pending,
+        "waiting_agent": "" if state == "waiting" else None,
+        "pid": 4000,
+        "pid_start": "1000",
+        "host": "konsole",
+        "konsole": {"service": "org.kde.konsole-4000", "window": "/Windows/1", "session": "/Sessions/1"},
+        "account": {"label": account, "color": ACCOUNTS[account]},
+        "station": station,
+        "rank": RANK[shown],
+        "age_s": age,
+    }
+
+
+def document(sessions, quiet=False):
+    """The line `clawd-status sessions` prints: sessions most urgent first, longest in their state first."""
+    ordered = sorted(sessions, key=lambda s: (-s["rank"], s["since"], s["session_id"]))
+    urgent = ordered[0]["state"] if ordered else None
+    return {
+        "sessions": ordered,
+        "quiet": quiet,
+        "most_urgent": urgent,
+        "waiting": sum(1 for s in ordered if s["state"] == "waiting"),
+    }
+
+
+# The popup: six sessions on six different stations, both account colours.
+POPUP_SESSIONS = [
+    session("demo-docs-site", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 134),
+    session("demo-api-server", "api-server", "Work", "working", "waiting on 3 subagents", 95,
+            activity="think", subagents=3, stop_pending=True),
+    session("demo-blog", "blog", "Personal", "working", "Edit · index.md", 48, activity="write"),
+    session("demo-sandbox", "sandbox", "Work", "working", "Read · README.md", 12, activity="read"),
+    session("demo-sketchbook", "sketchbook", "Personal", "done", "Finished · 3 m 40 s", 260),
+    session("demo-my-project", "my-project", "Work", "done", "Finished · 6 m 12 s", 1500),  # 10 minutes done: idle
+]
+
+# The header at its busiest: every state at once (twelve sessions, projects repeat across accounts), so the summary is as
+# long as it gets: "2 need you · 1 error · 4 working · 3 finished · 2 idle".
+_NAMES = ["docs-site", "api-server", "sketchbook", "sandbox", "my-project", "blog"]
+WORST_SESSIONS = [
+    session(f"busy-{i}", _NAMES[i % len(_NAMES)], "Work" if i % 2 else "Personal", state, "Detail", 30 + 10 * i, activity=activity)
+    for i, (state, activity) in enumerate(
+        [("waiting", "none")] * 2 + [("error", "none")] + [("working", "think")] * 4 + [("done", "none")] * 3)
+] + [session(f"busy-idle-{i}", _NAMES[i], "Personal", "done", "Finished · 20 m", 1500 + i) for i in range(2)]
+
+# The Services section of the pictures: invented services, as the status script would list them.
+SERVICES = {
+    "services": [
+        {"id": "render", "name": "Render server", "running": True, "unit": "render-demo.service", "busy": 3, "busy_known": True,
+         "has_busy": True, "status": "", "can_start": True, "can_stop": True, "url": "http://127.0.0.1:8000"},
+        {"id": "model", "name": "Model server", "running": False, "unit": None, "busy": None, "busy_known": False,
+         "has_busy": False, "status": "", "can_start": True, "can_stop": True, "url": None},
+        {"id": "docs", "name": "Docs preview", "running": True, "unit": None, "busy": None, "busy_known": False,
+         "has_busy": False, "status": "2 pages changed", "can_start": False, "can_stop": False, "url": "http://127.0.0.1:8001"},
+    ],
+    "gpu": {"power_w": 412, "mem_gb": 18.2, "temp_c": 64},
+}
+
+PROFILES = ["Claude · Home", "Claude · docs-site", "Claude · api-server", "Claude · Home · Work"]
+
+
+def office_frame(blog="write", api="bash", docs="waiting"):
+    """The sessions of office.gif at one moment: three of them change state during the clip."""
+    sessions = [
+        session("demo-sketchbook", "sketchbook", "Personal", "working", "Thinking", 190, activity="think"),
+        session("demo-sandbox", "sandbox", "Work", "done", "Finished · 3 m 40 s", 260),
+        session("demo-my-project", "my-project", "Work", "done", "Finished · 6 m 12 s", 1500),  # idle on the couch
+    ]
+    if blog == "write":
+        sessions.append(session("demo-blog", "blog", "Personal", "working", "Edit · index.md", 48, activity="write"))
+    else:
+        sessions.append(session("demo-blog", "blog", "Personal", "working", "Read · README.md", 48, activity="read"))
+    if api == "bash":
+        sessions.append(session("demo-api-server", "api-server", "Work", "working", "Bash · npm test", 95, activity="bash"))
+    else:
+        sessions.append(session("demo-api-server", "api-server", "Work", "done", "Finished · 1 m 10 s", 5))
+    if docs == "waiting":
+        sessions.append(session("demo-docs-site", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 134))
+    else:
+        sessions.append(session("demo-docs-site", "docs-site", "Personal", "working", "Bash · npm run build", 134, activity="bash"))
+    return document(sessions)["sessions"]
+
+
+# office.gif: [seconds after the start, frame]. The last frame is the first again, so the clip loops.
+OFFICE_FRAMES = [
+    office_frame("write", "bash", "waiting"),
+    office_frame("read", "bash", "waiting"),     # blog: desks to bookshelf
+    office_frame("read", "done", "waiting"),     # api-server: terminal to coffee
+    office_frame("read", "done", "bash"),        # docs-site: door to terminal
+    office_frame("write", "done", "bash"),       # blog: bookshelf back to the desks
+    office_frame("write", "bash", "bash"),       # api-server: coffee back to the terminal
+    office_frame("write", "bash", "waiting"),    # docs-site: terminal back to the door
+]
+OFFICE_EVENTS = [(0.4, 1), (0.9, 2), (2.4, 3), (3.6, 4), (4.0, 5), (4.6, 6)]
+OFFICE_LOOP_S = 6.4        # the clip's length: every walk is over (1.4 s each) and the sprites have settled
+OFFICE_FPS = 12
+OFFICE_RECORD_S = 6.8
+
+# stations.png: one Clawd at each of the eleven places
+STATIONS = document([
+    session("st-think", "sketchbook", "Personal", "working", "Thinking", 40, activity="think"),
+    session("st-read", "sandbox", "Work", "working", "Read · README.md", 50, activity="read"),
+    session("st-write", "blog", "Personal", "working", "Edit · index.md", 60, activity="write"),
+    session("st-bash", "my-project", "Work", "working", "Bash · npm test", 70, activity="bash"),
+    session("st-web", "notes", "Personal", "working", "WebSearch · pixel fonts", 80, activity="web"),
+    session("st-meeting", "api-server", "Work", "working", "waiting on 3 subagents", 90, activity="think", subagents=3,
+            stop_pending=True),
+    session("st-waiting", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 100),
+    session("st-ready", "demo-app", "Work", "ready", "New session", 110),
+    session("st-done", "website", "Personal", "done", "Finished · 3 m 40 s", 120),
+    session("st-error", "scripts", "Work", "error", "Error · rate_limit", 130),
+    session("st-idle", "tools", "Personal", "done", "Finished · 6 m 12 s", 1500),
+])["sessions"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Running QML
+# ---------------------------------------------------------------------------------------------------------------------
+
+def die(message):
+    print(f"make_screenshots: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def find_tool(names):
+    for name in names:
+        found = shutil.which(name) or (name if os.access(name, os.X_OK) else None)
+        if found:
+            return found
+    return None
+
+
+class Stage:
+    """The temporary folder: a copy of the package, the fake scripts, the harness QML, and the folders QML writes to."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.out = self.root / "out"
+        self.fake = self.root / "fake"
+        for name in ("out", "fake", "home", "run", "state", "config"):
+            (self.root / name).mkdir()
+        (self.root / "run").chmod(0o700)
+        contents = self.root / "pkg" / "contents"
+        contents.mkdir(parents=True)
+        for sub in ("ui", "code", "images"):
+            shutil.copytree(PACKAGE / sub, contents / sub, ignore=shutil.ignore_patterns("paths.js"))
+        shutil.copytree(SHOTS / "fakebin", self.root / "fakebin")
+        shutil.copytree(SHOTS / "qml", self.root / "qml")
+        (contents / "code" / "paths.js").write_text(
+            f'.pragma library\n\nvar binDir = {json.dumps(str(self.root / "fakebin"))};\n', encoding="utf-8")
+
+    def write_fake(self, name, text):
+        (self.fake / name).write_text(text, encoding="utf-8")
+
+    def configure(self, **values):
+        """Writes qml/config.js, the settings the QML files read."""
+        values = {"out": str(self.out), **values}
+        lines = [".pragma library", ""] + [f"var {key} = {json.dumps(value)};" for key, value in values.items()]
+        (self.root / "qml" / "config.js").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def qml_env(self):
+        # Only what Qt needs: no desktop session, no KDE platform theme, and a home folder that is empty.
+        return {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(self.root / "home"),
+            "XDG_RUNTIME_DIR": str(self.root / "run"),
+            "QT_QPA_PLATFORM": "offscreen",
+            "QT_QUICK_BACKEND": "software",
+            "QT_QUICK_CONTROLS_STYLE": "Basic",
+            "QT_FORCE_STDERR_LOGGING": "1",
+            "LC_ALL": "C.UTF-8",
+            "CLAWD_SHOT_DIR": str(self.fake),
+            "CLAWD_STATE_DIR": str(self.root / "state"),
+            "CLAWD_CONFIG_DIR": str(self.root / "config"),
+        }
+
+    def run_qml(self, qml, scene, timeout=240):
+        """Runs qml/<scene>.qml and returns its log lines. Anything Qt complains about is an error."""
+        r = subprocess.run([qml, str(self.root / "qml" / f"{scene}.qml")], env=self.qml_env(), capture_output=True,
+                           text=True, timeout=timeout)
+        lines = (r.stdout + r.stderr).splitlines()
+        noise = re.compile(r"^(Detected locale|Qt depends on a UTF-8|If this causes problems|for more information)")
+        bad = [ln for ln in lines if re.search(r"Warning|Error|error|capture:|Unable to assign|Binding loop", ln)
+               and not noise.match(ln)]
+        if r.returncode != 0 or bad:
+            die(f"scene '{scene}' failed (exit {r.returncode}):\n" + "\n".join((bad or lines)[-30:]))
+        return lines
+
+
+def geometry(lines, name):
+    """The "GEOM <name> x y w h" line a scene logged, as four integers."""
+    for line in lines:
+        m = re.search(r"GEOM " + re.escape(name) + r" (-?\d+) (-?\d+) (\d+) (\d+)", line)
+        if m:
+            return tuple(int(g) for g in m.groups())
+    die(f"the scene logged no geometry for '{name}'")
+
+
+def magick(*args):
+    r = subprocess.run(["magick", *map(str, args)], capture_output=True, text=True)
+    if r.returncode != 0:
+        die(f"magick {' '.join(map(str, args))} failed:\n{r.stderr}")
+
+
+def matte(stem, out):
+    """Makes `out` (a PNG with transparency) from <stem>-black.png and <stem>-white.png, two grabs of the same item on a black
+    and on a white backdrop (see Capture.saveMatted): a pixel's alpha is 1 - (white - black) and its colour black / alpha."""
+    stem = Path(stem)
+    alpha = stem.parent / (stem.name + "-alpha.png")
+    colour = stem.parent / (stem.name + "-colour.png")
+    black, white = stem.parent / (stem.name + "-black.png"), stem.parent / (stem.name + "-white.png")
+    magick(white, black, "-compose", "difference", "-composite", "-negate", "-colorspace", "Gray", alpha)
+    magick(black, alpha, "-fx", "u/max(v,0.004)", colour)
+    magick(colour, alpha, "-alpha", "off", "-compose", "CopyOpacity", "-composite", out)
+
+
+def sans_font():
+    r = subprocess.run(["fc-match", "-f", "%{file}", "sans-serif"], capture_output=True, text=True)
+    return r.stdout.strip() or "DejaVu-Sans"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The scenes
+# ---------------------------------------------------------------------------------------------------------------------
+
+def scene_popup(stage, qml):
+    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
+    stage.write_fake("services.json", json.dumps(SERVICES))
+    stage.write_fake("profiles.txt", "\n".join(PROFILES) + "\n")
+    (stage.fake / "service").mkdir()
+    (stage.fake / "service" / "stop-render.out").write_text("busy 3\n")
+    (stage.fake / "service" / "stop-render.rc").write_text("4\n")
+    stage.configure(selected="demo-docs-site")
+    log = stage.run_qml(qml, "popup")
+
+    # popup.png: the popup as it is
+    matte(stage.out / "popup-raw", stage.out / "popup-raw.png")
+    matte(stage.out / "menu-raw", stage.out / "menu-raw.png")
+    matte(stage.out / "confirm-raw", stage.out / "confirm-raw.png")
+    shutil.copy(stage.out / "popup-raw.png", IMAGES / "popup.png")
+    # new-session.png: the header and the top of the office, with the menu over them
+    _, card_y, _, card_h = geometry(log, "menu")
+    magick(stage.out / "menu-raw.png", "-crop", f"852x{card_y + card_h + 20}+0+0", "+repage", IMAGES / "new-session.png")
+    # confirm.png: the Services section with the question under it
+    _, sy, _, sh = geometry(log, "services")
+    magick(stage.out / "confirm-raw.png", "-crop", f"852x{sh + 28}+0+{sy - 14}", "+repage", IMAGES / "confirm.png")
+
+
+def configure_scenario(stage):
+    scenario = {
+        "frames": OFFICE_FRAMES,
+        "events": [{"at": at, "frame": frame} for at, frame in OFFICE_EVENTS],
+        "duration": OFFICE_RECORD_S,
+        "stations": STATIONS,
+    }
+    (stage.root / "qml" / "scenario.js").write_text(
+        ".pragma library\n\n" + "\n".join(f"var {k} = {json.dumps(v, ensure_ascii=False)};" for k, v in scenario.items()) + "\n",
+        encoding="utf-8")
+
+
+def frame_times(lines, prefix):
+    """{frame number: milliseconds since the recording began} from the "FRAME <prefix> <n> <ms>" lines."""
+    times = {}
+    for line in lines:
+        m = re.search(r"FRAME " + re.escape(prefix) + r" (\d+) (\d+)", line)
+        if m:
+            times[m.group(1)] = int(m.group(2))
+    if not times:
+        die(f"the scene recorded no frames ({prefix})")
+    return times
+
+
+def pick_frames(times, start_ms, count, step_ms, folder, prefix):
+    """Copies, for each of `count` moments start + k * step, the recorded frame nearest to it into folder/f<k>.png and
+    returns how far the nearest one was from its moment at worst (ms)."""
+    folder.mkdir()
+    worst = 0
+    for k in range(count):
+        want = start_ms + k * step_ms
+        number, at = min(times.items(), key=lambda item: abs(item[1] - want))
+        worst = max(worst, abs(at - want))
+        shutil.copy(Path(folder).parent / "out" / f"{prefix}-{number}.png", folder / f"f{k:03d}.png")
+    return worst
+
+
+def make_gif(folder, fps, out, colors=128):
+    palette = f"split[a][b];[a]palettegen=max_colors={colors}:stats_mode=full[p];[b][p]paletteuse=dither=none"
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(folder / "f%03d.png"),
+                        "-vf", palette, "-loop", "0", str(out)], capture_output=True, text=True)
+    if r.returncode != 0:
+        die("ffmpeg failed:\n" + r.stderr)
+
+
+def scene_office(stage, qml):
+    configure_scenario(stage)
+    stage.configure()
+    log = stage.run_qml(qml, "office")
+    times = frame_times(log, "office")
+    count = round(OFFICE_LOOP_S * OFFICE_FPS)
+    worst = pick_frames(times, 0, count, 1000 / OFFICE_FPS, stage.root / "seq", "office")
+    print(f"  {len(times)} frames grabbed, {count} used, the nearest to its moment by at most {worst:.0f} ms")
+    make_gif(stage.root / "seq", OFFICE_FPS, IMAGES / "office.gif", colors=96)
+
+
+def scene_stations(stage, qml):
+    configure_scenario(stage)
+    stage.configure()
+    stage.run_qml(qml, "stations")
+    shutil.copy(stage.out / "stations-raw.png", IMAGES / "stations.png")
+
+
+def scene_sky(stage, qml):
+    stage.configure()
+    log = stage.run_qml(qml, "sky")
+    phases = dict(re.findall(r"PHASE (\w+) (\w+)", "\n".join(log)))
+    for asked, got in phases.items():
+        if asked != got:
+            die(f"asked for the {asked} sky and sky() gave {got}")
+    font = sans_font()
+    # the window and a little wall around it, from the 820 x 400 office: x 676..788, y 24..132
+    crop = "104x108+680+24"
+    tiles = []
+    for name, title, span in (("dawn", "Dawn", "05:30 to 08:00"), ("day", "Day", "08:00 to 17:00"),
+                              ("dusk", "Dusk", "17:00 to 20:00"), ("night", "Night", "20:00 to 05:30")):
+        tile = stage.root / f"tile-{name}.png"
+        magick(stage.out / f"sky-{name}-raw.png", "-crop", crop, "+repage", "-filter", "point", "-resize", "200%",
+               "-background", "#202326", "-gravity", "South", "-splice", "0x56",
+               "-font", font, "-fill", "#fcfcfc", "-pointsize", "18", "-annotate", "+0+28", title,
+               "-fill", "#a1a9b1", "-pointsize", "14", "-annotate", "+0+8", span,
+               "-bordercolor", "#202326", "-border", "12x12", tile)
+        tiles.append(tile)
+    magick(*tiles, "+append", "+repage", IMAGES / "sky.png")
+
+
+def scene_panel(stage, qml):
+    stage.configure()
+    log = stage.run_qml(qml, "panel")
+    font = sans_font()
+    labels = ["No sessions", "Ready", "Working", "Needs you", "Finished", "Error"]
+    # The grab is 430 x 64: six icon cells, each 60 wide, 10 apart, the first at x = 10. Each cell and 5 px either side of it
+    # is enlarged to twice its size, given its label, and the six are joined again.
+    tiles = []
+    for i, label in enumerate(labels):
+        tile = stage.root / f"cell-{i}.png"
+        magick(stage.out / "panel-raw.png", "-filter", "point", "-resize", "200%", "-crop", f"140x128+{(10 + 70 * i - 5) * 2}+0",
+               "+repage", "-background", "#232629", "-gravity", "South", "-splice", "0x44", "-font", font, "-fill", "#c8ced4",
+               "-pointsize", "15", "-annotate", "+0+14", label, tile)
+        tiles.append(tile)
+    magick(*tiles, "+append", "-bordercolor", "#232629", "-border", "10x0", "+repage", IMAGES / "panel-icon.png")
+
+    # the moving pair: working and waiting, one cycle (4 ticks of 160 ms = 640 ms) at 12.5 frames a second
+    times = frame_times(log, "panelanim")
+    worst = pick_frames(times, 400, 8, 80, stage.root / "seq", "panelanim")
+    print(f"  {len(times)} frames grabbed, 8 used, the nearest to its moment by at most {worst} ms")
+    for frame in sorted((stage.root / "seq").glob("f*.png")):
+        magick(frame, "-filter", "point", "-resize", "400%", frame)
+    make_gif(stage.root / "seq", 12.5, IMAGES / "panel-icon.gif", colors=32)
+
+
+def scene_header(stage, qml):
+    stage.write_fake("services.json", json.dumps(SERVICES))
+    stage.write_fake("profiles.txt", "\n".join(PROFILES) + "\n")
+    font = sans_font()
+    strips = []
+    # (Keep open and Quiet on?, file name, caption, the sessions)
+    for pinned, name, caption, sessions in (
+            (False, "header-off", "Normal", POPUP_SESSIONS),
+            (True, "header-on", "Keep open and Quiet switched on (Quiet hides the GPU line)", POPUP_SESSIONS),
+            (False, "header-long", "Every state at once, with the GPU line: the summary is never cut", WORST_SESSIONS)):
+        stage.write_fake("sessions.json", json.dumps(document(sessions, quiet=pinned), ensure_ascii=False))
+        stage.configure(pinned=pinned, name=name)
+        stage.run_qml(qml, "header")
+        matte(stage.out / name, stage.out / f"{name}.png")
+        strip = stage.root / f"{name}-strip.png"
+        magick(stage.out / f"{name}.png", "-crop", "852x78+0+0", "+repage", "-background", "#ffffff00", "-gravity", "North",
+               "-splice", "0x30", "-font", font, "-fill", "#7d8590", "-pointsize", "14", "-annotate", "+0+4", caption, strip)
+        strips.append(strip)
+    magick(*strips, "-append", "+repage", IMAGES / "header.png")
+
+
+def scene_poses(stage, qml):
+    stage.configure()
+    stage.run_qml(qml, "poses")
+    shutil.copy(stage.out / "poses.png", IMAGES / "poses.png")
+
+
+SCENES = {
+    "popup": scene_popup,
+    "header": scene_header,
+    "office": scene_office,
+    "stations": scene_stations,
+    "sky": scene_sky,
+    "panel": scene_panel,
+    "poses": scene_poses,
+}
+
+
+def main():
+    wanted = sys.argv[1:] or list(SCENES)
+    for name in wanted:
+        if name not in SCENES:
+            die(f"unknown scene '{name}' (scenes: {', '.join(SCENES)})")
+    qml = find_tool(QML_CANDIDATES)
+    if qml is None:
+        die("Qt 6's qml is not installed (looked for: " + ", ".join(QML_CANDIDATES) + ")")
+    if not PLASMA5SUPPORT.exists():
+        die(f"the plasma5support QML module is missing ({PLASMA5SUPPORT})")
+    for tool in ("ffmpeg", "magick"):
+        if shutil.which(tool) is None:
+            die(f"{tool} is not installed")
+    IMAGES.mkdir(parents=True, exist_ok=True)
+    for name in wanted:
+        print(f"scene {name} ...", flush=True)
+        with tempfile.TemporaryDirectory(prefix="clawd-shots-") as tmp:
+            SCENES[name](Stage(tmp), qml)
+    print("done: " + str(IMAGES))
+
+
+if __name__ == "__main__":
+    main()
