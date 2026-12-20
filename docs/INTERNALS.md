@@ -175,23 +175,38 @@ most runs and bash in one.
 Times are the hook's: `since`, `turn_started` and the file's modification time are whole seconds, so a moment is up to a
 second later than it says, and every comparison below keeps 2 s of room in the direction that leaves the session as the hook
 wrote it. A start time is field 22 of `/proc/<pid>/stat`, in ticks since boot (100 a second); `/proc/uptime` turns the
-hook's epoch seconds into ticks.
+hook's epoch seconds into ticks. Every number that goes into the shell's arithmetic (a `since`, a `turn_started`, a file time,
+an uptime, a start time, the memory file's seconds) is first checked to be a plain integer of at most 12 digits (15 for a start
+time); anything else, such as the `1e+30` jq prints for a hand-damaged `since`, means the session is reported as the hook wrote
+it, and never stops the script or the other sessions.
 
 | Rule | Looks at | Needs all of | Reports |
 |---|---|---|---|
-| **approved** | state `waiting`, detail `Wants to run Bash: <command>`, where the command's first word (up to a blank or a single quote) is not empty | a direct child of the process that is running, started at least 2 s after `since`, whose command line holds `eval '<that word>` followed by a blank or the closing quote; and the process is still the one in the file | `working`, activity `bash`, detail `Running Bash: <command>`, station by the usual rule (`bash`, or `meeting` with subagents) |
-| **interrupted** | state `working`, activity `bash`, detail `Bash` or `Bash · ...`, no subagents, no pending Stop | the hook last wrote the file 60 s ago or more; a valid `turn_started`; **no** running child of this turn (one that started no earlier than 2 s before `turn_started`); and no older child that is a shell | `idle`, activity `none`, detail as the hook wrote it |
+| **approved** | state `waiting`, detail `Wants to run Bash: <command>` with a command of 1 to 400 characters and no control character | a direct child of the process that is a shell, running, started at least 2 s after `since`, whose command is the prompt's command (below); and the process is still the one in the file | `working`, activity `bash`, detail `Running Bash: <command>`, station by the usual rule (`bash`, or `meeting` with subagents); `since` is when the shell was first seen |
+| **interrupted** | state `working`, activity `bash`, detail `Bash` or `Bash · ...`, no subagents, no pending Stop | the hook last wrote the file 60 s ago or more; a valid `turn_started`; **no** running child of this turn (one that started no earlier than 2 s before `turn_started`); and no older child that is a shell | `idle`, activity `none`, detail as the hook wrote it; `since` is that last write |
 | **stale** | state `working` otherwise | the hook last wrote the file 600 s ago or more (3600 s when the tool in flight is neither Bash nor a quick one such as Read or Edit: an MCP call, an agent); the same test of children | the state as the hook wrote it, plus `stale` |
+
+**How the approved rule compares the command.** The prompt's detail holds the command as the hook wrote it: line breaks and
+blanks folded into single spaces, the whole detail cut to 80 characters with an `…` at the end when it was longer. From a
+child's command line (`<shell> -c "<setup> && eval '<command>' < /dev/null && pwd -P >| <file>"`, as captured; the
+tests carry the real setup text of both shells) the script takes what follows the first `&& eval '` up to the first
+`' < /dev/null`, turns each `'"'"'` back into `'`, and folds its blanks and control characters into single spaces. If the
+prompt was not cut, the two must be equal. If it was cut, the child's command must begin with what is shown, and at least 20
+characters of it are needed (the hook shows 60, so a shorter beginning is only a hand-made file). A command line of any
+other shape (no `&& eval '`, no end for the command, a name that is not a shell's, bytes that make it another text) gives no
+match. The only sibling this lets through is one running *the same text*, or, for a long command, the same first 60
+characters, which the prompt cannot tell apart from the real one.
 
 Why each is safe:
 
 - **approved** needs positive evidence that the thing asked for is running: a process the Claude Code process started *after*
-  the prompt, that is a Bash tool's shell, and whose command is the one in the prompt. A hook, an MCP server, the shell that
-  builds the snapshot, an earlier command still running and a command with another first word all fail one of those. With no
-  evidence, or any doubt (a child that vanished while being read, a list that cannot be read, no `/proc/uptime`, a
-  command that starts with a single quote), the session stays `waiting`. If a future Claude Code words its shell differently,
-  the rule finds nothing and the prompt stays shown: it fails in the safe direction. Two approved commands with the same
-  first word running at once are not told apart (a match is a match).
+  the prompt, that is a Bash tool's shell, and whose command is the one in the prompt, all of it (or all that is shown). A
+  hook, an MCP server, the shell that builds the snapshot, an earlier command still running and, above all, a *different*
+  command that a parallel subagent or a sibling tool call runs with the same first word (`cd /repo && pytest` beside a prompt for
+  `cd /repo && rm -rf build`) all fail one of those. With no evidence, or any doubt (a child that vanished while being read, a
+  list that cannot be read or has more than 64 entries, no `/proc/uptime`, a command line of another shape), the session stays
+  `waiting`. If a future Claude Code words its shell differently, the rule finds nothing and the prompt stays shown: it fails in
+  the safe direction.
 - **interrupted** relies on the fact that a Bash tool in flight always has its shell as a child of the process. It does not
   look for that shell by name: *any* running child of this turn (a hook, a background command, anything) counts as a sign of
   life, so a Claude Code that words its shell differently makes the rule stay quiet, not wrong. A child that is a shell and
@@ -207,19 +222,23 @@ Why each is safe:
 **The hold.** The shell of an approved command is gone the moment the command ends, but the hook needs a few tens of
 milliseconds to write what the end fires (PostToolUse). A poll in that gap would show the prompt again for a second or two (this
 was seen once in a real run, polled every 0.25 s). So each time the rule sees the shell, `clawd-status` writes
-`$CLAWD_STATE_DIR/approved/<session id>` (`<since of the prompt> <epoch seconds>`, mode 0600), and the verdict holds for 5 s
-from there, for that prompt only (a later prompt has a later `since`). Holding does not renew itself, so an approved command
-that you interrupt shows `working` for at most 5 s more, then `waiting`. The files go when their session's file is gone.
-This is the one thing the overlay writes; it never writes a session file.
+`$CLAWD_STATE_DIR/approved/<session id>` (`<since of the prompt> <first seen> <last seen> <the prompt's command>`, epoch seconds,
+mode 0600), and the verdict holds for 5 s from the last sight, for that prompt only: the same `since` **and** the same command,
+because a subagent can ask while the state is still `waiting`, and its prompt then has the lead's `since`. Holding does
+not renew itself, so an approved command that you interrupt shows `working` for at most 5 s more, then `waiting`. The files go
+when their session's file is gone. This is the one thing the overlay writes; it never writes a session file. (It holds the
+command text the session file already holds, in a file with the same mode, in the same folder.)
 
 Only the file's modification time says when the hook last wrote (every event rewrites the file, including the ones that
 change nothing in it), so it costs one `stat` call for all the sessions, and only when a working session has been in its
 state for longer than its limit (60 s for a Bash tool, 600 s for most of the rest, 3600 s for an MCP call or an agent).
 
-What is looked at is the process's children as its main thread lists them (`/proc/<pid>/task/<pid>/children`; Claude Code
-starts its commands from it) and each child's `stat` and `cmdline`. All of it is read with shell builtins. Whatever cannot
-be read, because a process exited between two reads or the file is not there, is no evidence: nothing is corrected. After
-looking, the pid is checked once more against `pid_start`, so a pid that was reused meanwhile corrects nothing.
+What is looked at is the process's children as all its threads list them (`/proc/<pid>/task/*/children`: Claude Code starts
+its commands from the main thread, and reading the others too costs about 0.2 ms), and each child's `stat`, and `cmdline` for a
+shell that started late enough. All of it is read with shell builtins. A process with more than 64 children is not looked into at
+all (nothing is said about it): the most that can be read costs about 22 ms, and a Claude Code process has some ten. Whatever
+cannot be read, because a process exited between two reads or the file is not there, is no evidence: nothing is corrected.
+After looking, the pid is checked once more against `pid_start`, so a pid that was reused meanwhile corrects nothing.
 
 ### The output
 
@@ -230,23 +249,30 @@ A corrected or marked session has these fields in addition to the usual ones; ev
 | `state_source` | `"inferred"` when `state` is not what the hook wrote (approved or interrupted) |
 | `hook_state` | what the hook wrote, with `state_source` |
 | `inferred` | `"approved"` or `"interrupted"`, with `state_source` |
+| `hook_since` | the hook's `since`, with `state_source` |
 | `stale` | `true` when the hook has been silent for the time above and nothing of this turn runs |
 | `stale_s` | seconds since the hook last wrote, with `stale` |
 
 `state`, `activity`, `detail`, `rank` and `station` are the corrected ones, and the order, `most_urgent` and `waiting` follow
-them: an approved prompt no longer counts as waiting and does not hold the panel icon at "needs you". `since` and `age_s`
-stay the hook's (the time since the state it wrote began). The widget puts a note in front of the detail line of a
+them: an approved prompt no longer counts as waiting and does not hold the panel icon at "needs you". For a corrected session
+`since` and `age_s` count from when the evidence began, since the hook's `since` would put a minute of reading the prompt, or an
+hour of work, into the new state: from the first sight of the approved command's shell, or from the hook's last write for an
+interrupted tool (kept as `hook_since`). A `stale` session keeps the hook's. The widget puts a note in front of the detail line of a
 corrected or stale session (`inferred: approved`, `inferred: interrupted`, `no activity for 12 m`) and dims it.
 
 ### What it still cannot see
 
+- **An approval within about two seconds of the prompt.** A command whose shell starts less than 2 s after `since` is never
+  taken for the approved one (the margin that keeps hooks that fire with the prompt out of it), and a prompt that something
+  else approves at once, such as a `PermissionRequest` hook of another tool, starts its command within a fraction of a second.
+  Such a prompt stays `waiting` for as long as its command runs, as it did before.
 - **A prompt for any other tool.** Edit and Write end within milliseconds of the approval, so nothing is lost, but a
   WebFetch, an MCP call or an agent start that you approved leaves the session `waiting` until the tool ends; there is no
   child to look for. For an agent, the subagent's own events (which carry its `agent_id`) do not end the lead's prompt
   either, by the hook's rule above.
-- **Another command with the same first word.** A prompt for `git push` is shown as approved while any shell of a command that
-  begins with `git`, started after the prompt, is running: a parallel read-only `git status` that Claude Code runs beside
-  the open prompt would do it, until that command ends. (A prompt blocks the tools that need it, so this needs two tool calls at once.)
+- **The same command in a sibling.** A prompt for `git status` is shown as approved while another agent's `git status`, started
+  at least 2 s after the prompt, runs; and for a command of more than 60 characters, while any command with the same first 60
+  characters runs, because that is all the prompt shows. Different commands, even with the same first word, are told apart.
 - **A prompt you approve and then interrupt.** The command ends and nothing marks the approval, so the session is shown
   `waiting` again (the hook's word) until its next event. A prompt you dismiss with Esc looks the same as one still open.
 - **An interrupt while Claude is writing, or while a tool that runs inside the process (an MCP call, an agent) is in
@@ -254,6 +280,12 @@ corrected or stale session (`inferred: approved`, `inferred: interrupted`, `no a
 - **Subagents.** One that ends without a SubagentStop stays listed up to two hours, and a Stop that waited for it keeps the
   session `working` ("waiting on 1 subagent") for as long: `stale` marks that after 10 minutes of silence, but the count and
   the meeting room stay.
+- **A wall-clock step.** `since`, `turn_started` and the file times are wall-clock seconds, and start times are ticks since
+  boot, so the two are lined up through the clock as it is now. If the clock was set forward after `since`, a command that
+  began up to that many seconds *before* the prompt can pass for later than it (it still has to be the same command text),
+  and a working session can look quiet for longer than it was, which can add a `stale` marker (no state is changed by that
+  one). If it was set back, the evidence of an approved command is late, or never seen. No rule decides on one such reading
+  alone: the `interrupted` rule still needs a minute of silence and no running child, and a running command's shell is one.
 - **Claude Code versions that run commands another way.** What is above was seen with 2.1.353, zsh and bash, on Linux. A
   version that starts commands from a long-lived shell, or through another process, makes the approved rule find nothing
   (the prompt stays shown), and the interrupted rule is held back by its shell test; a wrapper that is not a shell and

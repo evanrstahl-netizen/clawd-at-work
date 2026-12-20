@@ -10,7 +10,7 @@ services. Everything that needs a real Plasma desktop is listed at the end, unde
 python3 -m unittest discover tests     # the scripts in bin/, the installer, and the widget's QML (see below)
 node --test tests/                     # the widget's pure logic
 tests/bench_hook.sh                    # median run time of the hook; it must stay under 20 ms
-tests/bench_status.sh                  # median run time of `clawd-status sessions`: steady state, and with three sessions corrected
+tests/bench_status.sh                  # median run time of `clawd-status sessions`: steady state, three sessions corrected, 63 child shells
 /usr/lib/qt6/bin/qmllint package/contents/ui/*.qml     # the Qt 6 linter; plain `qmllint` may be Qt 5
 ```
 
@@ -40,18 +40,32 @@ scripts the tests write into the temporary folder.
 | `tests/sprite.test.mjs` | `sprite.mjs` against the design reference's own sprite code (`docs/reference/Clawd.dc.html`), pose by pose and tick by tick |
 
 The overlay of `clawd-status sessions` (what the process tree adds, see [INTERNALS.md](INTERNALS.md#what-the-process-tree-adds))
-is tested against a fake `/proc` (`CLAWD_PROC_DIR`: `uptime`, and per process `stat`, `cmdline` and `task/<pid>/children`), so
-every rule runs on invented processes and no real process is looked at, except in two tests that read the real `/proc` of the test
-process. They cover: an approved Bash command (the child's start time on each side of the margin, an earlier command, a hook, an
-MCP server, a zombie, a grandchild, another first word, a prefix of it, quotes and line breaks in the command, a command that starts
-with a quote, a prompt for another tool or without a command, a subagent's prompt); an interrupted Bash tool (the 59 and 60 second
-edges, a child of this turn, an older child, an older shell, a dead child, no `turn_started`, a turn or a file from the future,
-subagents, a pending Stop, every other tool); the `stale` marker (the 599, 600, 3599 and 3600 second edges); races (a child that
-exits between two reads, a garbled `stat`, a missing `cmdline`, `children` or `uptime`, a recycled pid, a 200 KB command line);
-that an approval holds for 5 s after the shell was last seen, for that prompt and that process only, and that a damaged
-memory file or an unwritable state folder changes nothing else; that the totals, `most_urgent` and the order follow the corrections; that the session file and its modification time are never
-touched; that sessions with nothing to correct have exactly the old keys; and what each case starts (one `jq` when there is
-nothing to correct, one `stat` for the sessions that have been quiet long enough, a second `jq` only when something is corrected).
+is tested against a fake `/proc` (`CLAWD_PROC_DIR`: `uptime`, and per process `stat`, `comm`, `cmdline` and
+`task/<tid>/children`), so every rule runs on invented processes and no real process is looked at, except in two tests that read
+the real `/proc` of the test process. The command lines of the fake Bash-tool shells carry the real setup text of both shells, as
+captured from Claude Code 2.1.353 (the home folder, the snapshot's name and the guard's folder are made up), so the parser is
+tested on the real shape. They cover:
+- an approved Bash command: the child's start time on each side of the margin; an earlier command, a hook, an MCP server, a zombie,
+  a grandchild; a **sibling that shares the first word or the beginning** (`cd /repo && pytest` beside `cd /repo && rm -rf build`,
+  `git log` beside `git push --force`, `make` beside `make test`); a command cut by the hook (the 60 shown characters, the
+  20-character minimum); blanks, tabs and line breaks; quotes (`'"'"'`), a command that starts with one; command lines of another shape (no
+  `&& eval '`, no end, an earlier `eval`, an unterminated quote, bytes that are not text, a name that is not a shell's); a prompt
+  for another tool or without a command; a subagent's prompt; children listed by another thread; more than 64 children;
+- an interrupted Bash tool (the 59 and 60 second edges, a child of this turn, an older child, an older shell, a dead child, no
+  `turn_started`, a turn or a file from the future, subagents, a pending Stop, every other tool) and the `stale` marker (the 599,
+  600, 3599 and 3600 second edges);
+- the hold: 5 s after the shell was last seen, for that prompt (its `since` and its command) and that process only, not renewed by a
+  sibling, a second prompt in the same waiting episode, damaged memory files, an unwritable state folder, cleanup;
+- races: a child that exits between two reads, a garbled `stat`, a missing `cmdline`, `comm`, `children` or `uptime`, a recycled
+  pid (and one that changes hands *between* the look and the verdict, by making the list of children a pipe that is written
+  after the process's `stat` is rewritten), a 200 KB command line;
+- numbers and types nobody should write: `since`, `turn_started`, `pid`, `pid_start`, `subagents`, `stop_pending`, `waiting_agent`,
+  `activity` and `detail` set to `1e30`, `4e18`, `1e17`, `1e400`, text, lists, `$(id)` and the like, and the uptime, a child's
+  start time, the memory file, a file's time and the clock set to numbers that do not fit: the script exits 0 with one valid
+  line, and a healthy neighbouring session is still corrected;
+- that the totals, `most_urgent` and the order follow the corrections; that the session file and its modification time are never
+  touched; that sessions with nothing to correct have exactly the old keys; and what each case starts (one `jq` when there is
+  nothing to correct, one `stat` for the sessions that have been quiet long enough, a second `jq` only when something is corrected).
 
 `tools/extract_office_svg.py` is not a test, but it validates the office drawing (grid size, the window's sky block, nothing
 else touching the window opening) and writes the same bytes on every run.

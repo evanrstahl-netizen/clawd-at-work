@@ -188,7 +188,7 @@ The list under the office has a row for each session: a dot in the state's colou
 colour, the detail line, and the state with its age (`just now`, `42 s`, `5 m`, `2 h 5 m`, `3 d`). It shows six rows and
 scrolls when there are more. Sessions that need you come first, then errors, working, finished, ready and idle.
 
-Two notes can stand in front of the detail line, which is then dimmed. They mean that what you see is not just what Claude
+Three notes can stand in front of the detail line, which is then dimmed. They mean that what you see is not just what Claude
 Code's hook reported:
 
 - `inferred: approved`: you approved a Bash command and it is running, so the session shows as working, not waiting.
@@ -196,7 +196,9 @@ Code's hook reported:
 - `no activity for 12 m`: the session says it is working but has sent no event for that long, and nothing of this turn runs.
   Its state is not changed, because Claude can write silently for minutes.
 
-How these are worked out, and what they cannot see, is in [docs/INTERNALS.md](docs/INTERNALS.md#what-the-process-tree-adds).
+For the first two, the age in the row counts from when the evidence began (the first sight of the command, or the last
+event before the silence), not from the hook's last change of state. How these are worked out, and what they cannot see,
+is in [docs/INTERNALS.md](docs/INTERNALS.md#what-the-process-tree-adds).
 
 Click a row to open it. It then shows three buttons:
 
@@ -439,11 +441,13 @@ open writes its file again at its next event.
 ## Known limits
 
 - **`waiting` stays shown while a long command you approved runs, unless it is a Bash command.** Claude Code fires no
-  event when you approve. For a Bash command `clawd-status` sees its shell start (a child of the Claude Code process that
-  carries the command) within a second or two and shows the session as `working` (`inferred: approved`). For any other tool
-  (a web fetch, an MCP call, an agent) there is nothing to see, so the session stays `waiting` until the tool ends; Edit and
-  Write end within milliseconds anyway. If you interrupt the approved command, the session goes back to `waiting` (the
-  hook's word) until its next event.
+  event when you approve. For a Bash command `clawd-status` sees its shell start (a child of the Claude Code process whose
+  command is the one in the prompt, all of it) within a second or two and shows the session as `working`
+  (`inferred: approved`). For any other tool (a web fetch, an MCP call, an agent) there is nothing to see, so the session stays
+  `waiting` until the tool ends; Edit and Write end within milliseconds anyway. A command that starts within about two seconds
+  of the prompt (approved at once by another hook) is not seen either. If you interrupt the approved command, the session goes
+  back to `waiting` (the hook's word) until its next event. A parallel command with exactly the same text, or for a long command
+  the same first 60 characters, would pass for it.
 - **An Esc interrupt fires no Stop.** If a Bash command was running, `clawd-status` notices a minute later that its shell is
   gone and shows the session as `idle` (`inferred: interrupted`). An interrupt at any other time (Claude writing, an MCP
   call, subagents) leaves nothing to see, so the session keeps showing `working` and is only dimmed with
