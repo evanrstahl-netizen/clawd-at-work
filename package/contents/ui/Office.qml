@@ -37,8 +37,12 @@ Item {
 
     signal goRequested(string sessionId)
 
-    width: style.width
-    height: style.height
+    // How much smaller than its own size the office is drawn (see `world`); the item is that size.
+    property real zoom: 1
+    readonly property int scaledWidth: Math.round(style.width * zoom)
+    readonly property int scaledHeight: Math.round(style.height * zoom)
+    width: scaledWidth
+    height: scaledHeight
     clip: true
 
     // sky(): the windows' colours for the local time, refreshed once a minute while the popup is open.
@@ -183,351 +187,364 @@ Item {
         }
     }
 
-    // --- the room ---
-
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.colors.scene
-    }
-
-    Image {
-        id: room
-        objectName: "room"
-        x: 0
-        y: 0
+    // Everything drawn is on `world`, at the style's own size; `zoom` (1, or 0.75 and 0.5 in the popup's compact mode) scales it down
+    // as a whole, nearest-neighbour (the room's picture and the sprites do not smooth), so the picture is the same at any zoom and the
+    // clicks land where they are drawn.
+    Item {
+        id: world
+        objectName: "world"
         width: office.style.width
         height: office.style.height
-        source: "../images/" + office.style.room
-        sourceSize: Qt.size(office.style.width, office.style.height)
-        smooth: false
-        cache: true
-        asynchronous: false
-    }
+        scale: office.zoom
+        transformOrigin: Item.TopLeft
 
-    // The windows' openings: sky, clouds, sun or moon, stars, skyline, lit windows, then the mullions. A tall window is the
-    // shipped one (skyparts.js draws it at its place in the shipped room; here it is moved to the style's window); a ribbon
-    // window's rectangles come from office.mjs's ribbonRects().
-    Repeater {
-        model: office.style.windows
-        delegate: Item {
-            id: win
-            required property var modelData
-            readonly property bool tall: modelData.kind === "tall"
-            x: tall ? modelData.x - Styles.TALL_WINDOW.x : modelData.x
-            y: tall ? modelData.y - Styles.TALL_WINDOW.y : modelData.y
-            Repeater {
-                model: win.tall ? SkyParts.parts : []
-                delegate: Rectangle {
-                    id: part
-                    required property var modelData
-                    // A string that does not start with "#" names a field of sky(); anything else is a literal.
-                    function value(v) {
-                        return (typeof v === "string" && v.charAt(0) !== "#") ? office.skyNow[v] : v;
+        // --- the room ---
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.colors.scene
+        }
+
+        Image {
+            id: room
+            objectName: "room"
+            x: 0
+            y: 0
+            width: office.style.width
+            height: office.style.height
+            source: "../images/" + office.style.room
+            sourceSize: Qt.size(office.style.width, office.style.height)
+            smooth: false
+            cache: true
+            asynchronous: false
+        }
+
+        // The windows' openings: sky, clouds, sun or moon, stars, skyline, lit windows, then the mullions. A tall window is the
+        // shipped one (skyparts.js draws it at its place in the shipped room; here it is moved to the style's window); a ribbon
+        // window's rectangles come from office.mjs's ribbonRects().
+        Repeater {
+            model: office.style.windows
+            delegate: Item {
+                id: win
+                required property var modelData
+                readonly property bool tall: modelData.kind === "tall"
+                x: tall ? modelData.x - Styles.TALL_WINDOW.x : modelData.x
+                y: tall ? modelData.y - Styles.TALL_WINDOW.y : modelData.y
+                Repeater {
+                    model: win.tall ? SkyParts.parts : []
+                    delegate: Rectangle {
+                        id: part
+                        required property var modelData
+                        // A string that does not start with "#" names a field of sky(); anything else is a literal.
+                        function value(v) {
+                            return (typeof v === "string" && v.charAt(0) !== "#") ? office.skyNow[v] : v;
+                        }
+                        x: value(modelData.x) * SkyParts.UNIT
+                        y: value(modelData.y) * SkyParts.UNIT
+                        width: value(modelData.w) * SkyParts.UNIT
+                        height: value(modelData.h) * SkyParts.UNIT
+                        color: value(modelData.fill)
+                        opacity: modelData.opacity === undefined ? 1 : value(modelData.opacity)
+                        antialiasing: false
                     }
-                    x: value(modelData.x) * SkyParts.UNIT
-                    y: value(modelData.y) * SkyParts.UNIT
-                    width: value(modelData.w) * SkyParts.UNIT
-                    height: value(modelData.h) * SkyParts.UNIT
-                    color: value(modelData.fill)
-                    opacity: modelData.opacity === undefined ? 1 : value(modelData.opacity)
-                    antialiasing: false
                 }
-            }
-            Repeater {
-                model: win.tall ? SkyParts.mullions : []
-                delegate: Rectangle {
-                    required property var modelData
-                    x: modelData.x * SkyParts.UNIT
-                    y: modelData.y * SkyParts.UNIT
-                    width: modelData.w * SkyParts.UNIT
-                    height: modelData.h * SkyParts.UNIT
-                    color: modelData.fill
-                    antialiasing: false
+                Repeater {
+                    model: win.tall ? SkyParts.mullions : []
+                    delegate: Rectangle {
+                        required property var modelData
+                        x: modelData.x * SkyParts.UNIT
+                        y: modelData.y * SkyParts.UNIT
+                        width: modelData.w * SkyParts.UNIT
+                        height: modelData.h * SkyParts.UNIT
+                        color: modelData.fill
+                        antialiasing: false
+                    }
                 }
-            }
-            Repeater {
-                model: win.tall ? [] : OfficeLogic.ribbonRects(win.modelData.w, win.modelData.h, office.skyNow)
-                delegate: Rectangle {
-                    required property var modelData
-                    x: modelData.x
-                    y: modelData.y
-                    width: modelData.w
-                    height: modelData.h
-                    color: modelData.color
-                    opacity: modelData.opacity
-                    antialiasing: false
+                Repeater {
+                    model: win.tall ? [] : OfficeLogic.ribbonRects(win.modelData.w, win.modelData.h, office.skyNow)
+                    delegate: Rectangle {
+                        required property var modelData
+                        x: modelData.x
+                        y: modelData.y
+                        width: modelData.w
+                        height: modelData.h
+                        color: modelData.color
+                        opacity: modelData.opacity
+                        antialiasing: false
+                    }
                 }
             }
         }
-    }
 
-    Repeater {
-        model: office.style.labels
-        delegate: Item {
-            id: station
-            required property var modelData
-            x: modelData.x
-            y: modelData.y
-            width: label.implicitWidth
-            height: 13
-            Text {
-                textFormat: Text.PlainText
-                x: 0
-                y: 1
-                text: station.modelData.text
-                color: Theme.colors.stationLabelShadow
-                font.pixelSize: Theme.fonts.label
-                lineHeight: 13
-                lineHeightMode: Text.FixedHeight
-            }
-            Text {
-                id: label
-                objectName: "stationLabel"
-                textFormat: Text.PlainText
-                text: station.modelData.text
-                color: Theme.colors.stationLabel
-                font.pixelSize: Theme.fonts.label
-                lineHeight: 13
-                lineHeightMode: Text.FixedHeight
-            }
-        }
-    }
-
-    // --- one Clawd per session, one smaller Clawd per subagent ---
-
-    Repeater {
-        model: clawdModel
-        delegate: Item {
-            id: clawd
-            objectName: "clawd"
-            required property string key
-            required property string sid
-            required property string kind
-            required property real posX
-            required property real posY
-            required property int spx
-            required property string pose
-            required property string scarf
-            required property string shortName
-            required property string letter
-            required property string accent
-            required property string tagMode
-            required property int zi
-            required property bool leaving
-
-            readonly property var info: office.byId[sid] || null
-            readonly property var agent: office.agentsByKey[key] || null
-            readonly property string detail: info ? String(info.detail || "") : ""
-            // A lead's tooltip is what it is doing; a subagent's says whose it is, which one, what kind, and what it is doing.
-            readonly property string tipText: kind === "sub"
-                ? (info ? String(info.project) : "") + " · " + shortName + (agent && agent.type ? " · " + agent.type : "")
-                  + (agent && agent.detail ? " — " + agent.detail : "")
-                : detail
-            readonly property bool selected: office.selectedId === sid
-            readonly property int spriteW: 24 * spx
-            readonly property int spriteH: 16 * spx
-            readonly property bool chipOnly: tagMode === "chip"
-
-            x: posX
-            y: posY
-            z: zi
-            width: spriteW
-            height: spriteH + office.tagStrip
-
-            Behavior on x {
-                enabled: office.running
-                NumberAnimation { duration: Theme.office.walkMs; easing.type: Easing.InOutQuad }
-            }
-            Behavior on y {
-                enabled: office.running
-                NumberAnimation { duration: Theme.office.walkMs; easing.type: Easing.InOutQuad }
-            }
-
-            // The contact shadow, in whole sprite pixels like everything else in the scene: the sprite's empty bottom row,
-            // 14 pixels wide under the feet. It is drawn first, so it never covers the sprite.
-            Rectangle {
-                objectName: "clawdShadow"
-                x: 5 * clawd.spx
-                y: clawd.spriteH - clawd.spx
-                width: 14 * clawd.spx
-                height: clawd.spx
-                color: Qt.rgba(0, 0, 0, 0.35)
-            }
-
-            // The floor ring in the session's accent: three rows of whole sprite pixels around the feet, a little narrower for
-            // a subagent. It is the second cue (after the scarf) of which session a Clawd belongs to.
-            Item {
-                id: ring
-                objectName: "clawdRing"
-                readonly property int cells: clawd.kind === "lead" ? 20 : 16
-                readonly property int first: 12 - cells / 2
-                Rectangle {
-                    x: (ring.first + 2) * clawd.spx
-                    y: 13 * clawd.spx
-                    width: (ring.cells - 4) * clawd.spx
-                    height: clawd.spx
-                    color: clawd.accent
-                    opacity: 0.55
-                }
-                Rectangle {
-                    x: ring.first * clawd.spx
-                    y: 14 * clawd.spx
-                    width: 2 * clawd.spx
-                    height: clawd.spx
-                    color: clawd.accent
-                }
-                Rectangle {
-                    x: (ring.first + ring.cells - 2) * clawd.spx
-                    y: 14 * clawd.spx
-                    width: 2 * clawd.spx
-                    height: clawd.spx
-                    color: clawd.accent
-                }
-                Rectangle {
-                    x: (ring.first + 2) * clawd.spx
-                    y: 15 * clawd.spx
-                    width: (ring.cells - 4) * clawd.spx
-                    height: clawd.spx
-                    color: clawd.accent
-                }
-            }
-
-            ClawdSprite {
-                x: 0
-                y: 0
-                pose: clawd.pose
-                px: clawd.spx
-                scarf: clawd.scarf
-                running: office.running
-            }
-
-            // The name tag: [chip][text]. The chip is the session's letter on its accent; the text is a lead's project or a
-            // subagent's number (a1), left out in a crowded scene (`chipOnly`: the tooltip has the name). It is never wider
-            // than its Clawd's neighbours leave room for: a lead's up to its sprite plus 4 px (the back row's Clawds stand
-            // 80 px apart and are 72 wide, so the tags of two neighbours do not touch), a subagent's 44 px.
-            Rectangle {
-                id: tag
-                objectName: "clawdTag"
-                visible: !clawd.leaving
-                readonly property int maxWidth: clawd.kind === "lead" ? Math.min(98, clawd.spriteW + 6) : 44
-                readonly property int textX: office.chipSize + 3
-                height: office.tagHeight
-                width: clawd.chipOnly ? office.chipSize + 2 : Math.min(maxWidth, textX + tagText.implicitWidth + 4)
-                radius: Theme.radii.tag
-                x: Math.round((clawd.spriteW - width) / 2)
-                y: clawd.spriteH + office.tagGap
-                color: clawd.selected ? Theme.colors.tagSelected : Theme.colors.tag
-                Rectangle {
-                    objectName: "clawdChip"
-                    x: 1
+        Repeater {
+            model: office.style.labels
+            delegate: Item {
+                id: station
+                required property var modelData
+                x: modelData.x
+                y: modelData.y
+                width: label.implicitWidth
+                height: 13
+                Text {
+                    textFormat: Text.PlainText
+                    x: 0
                     y: 1
-                    width: office.chipSize
-                    height: office.chipSize
-                    radius: 3
-                    color: clawd.accent
-                    Text {
-                        objectName: "clawdChipText"
-                        textFormat: Text.PlainText
-                        anchors.centerIn: parent
-                        text: clawd.letter
-                        color: Theme.colors.tag
-                        font.pixelSize: 9
-                        font.weight: Font.Bold
-                    }
+                    text: station.modelData.text
+                    color: Theme.colors.stationLabelShadow
+                    font.pixelSize: Theme.fonts.label
+                    lineHeight: 13
+                    lineHeightMode: Text.FixedHeight
                 }
                 Text {
-                    id: tagText
-                    objectName: "tagText"
-                    visible: !clawd.chipOnly
+                    id: label
+                    objectName: "stationLabel"
                     textFormat: Text.PlainText
-                    x: tag.textX
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, tag.maxWidth - tag.textX - 4)
-                    text: clawd.shortName
-                    elide: Text.ElideRight
-                    color: Theme.colors.text
+                    text: station.modelData.text
+                    color: Theme.colors.stationLabel
                     font.pixelSize: Theme.fonts.label
-                    lineHeight: office.tagHeight
+                    lineHeight: 13
                     lineHeightMode: Text.FixedHeight
                 }
             }
+        }
 
-            MouseArea {
-                id: hit
-                objectName: "clawdHit"
-                anchors.fill: parent
-                enabled: !clawd.leaving
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: office.goRequested(clawd.sid)
+        // --- one Clawd per session, one smaller Clawd per subagent ---
 
-                // The text is from a hook payload: shown as it is, never as rich text (the attached ToolTip
-                // cannot set textFormat, so this is a ToolTip of its own with a plain Text inside).
-                QQC2.ToolTip {
-                    id: tip
-                    objectName: "clawdTip"
-                    visible: hit.containsMouse && clawd.tipText.length > 0
-                    delay: 300
-                    text: clawd.tipText
-                    contentItem: Text {
-                        objectName: "clawdTipText"
-                        textFormat: Text.PlainText
-                        text: tip.text
-                        font: tip.font
-                        color: tip.palette.toolTipText
-                        wrapMode: Text.Wrap
+        Repeater {
+            model: clawdModel
+            delegate: Item {
+                id: clawd
+                objectName: "clawd"
+                required property string key
+                required property string sid
+                required property string kind
+                required property real posX
+                required property real posY
+                required property int spx
+                required property string pose
+                required property string scarf
+                required property string shortName
+                required property string letter
+                required property string accent
+                required property string tagMode
+                required property int zi
+                required property bool leaving
+
+                readonly property var info: office.byId[sid] || null
+                readonly property var agent: office.agentsByKey[key] || null
+                readonly property string detail: info ? String(info.detail || "") : ""
+                // A lead's tooltip is what it is doing; a subagent's says whose it is, which one, what kind, and what it is doing.
+                readonly property string tipText: kind === "sub"
+                    ? (info ? String(info.project) : "") + " · " + shortName + (agent && agent.type ? " · " + agent.type : "")
+                      + (agent && agent.detail ? " — " + agent.detail : "")
+                    : detail
+                readonly property bool selected: office.selectedId === sid
+                readonly property int spriteW: 24 * spx
+                readonly property int spriteH: 16 * spx
+                readonly property bool chipOnly: tagMode === "chip"
+
+                x: posX
+                y: posY
+                z: zi
+                width: spriteW
+                height: spriteH + office.tagStrip
+
+                Behavior on x {
+                    enabled: office.running
+                    NumberAnimation { duration: Theme.office.walkMs; easing.type: Easing.InOutQuad }
+                }
+                Behavior on y {
+                    enabled: office.running
+                    NumberAnimation { duration: Theme.office.walkMs; easing.type: Easing.InOutQuad }
+                }
+
+                // The contact shadow, in whole sprite pixels like everything else in the scene: the sprite's empty bottom row,
+                // 14 pixels wide under the feet. It is drawn first, so it never covers the sprite.
+                Rectangle {
+                    objectName: "clawdShadow"
+                    x: 5 * clawd.spx
+                    y: clawd.spriteH - clawd.spx
+                    width: 14 * clawd.spx
+                    height: clawd.spx
+                    color: Qt.rgba(0, 0, 0, 0.35)
+                }
+
+                // The floor ring in the session's accent: three rows of whole sprite pixels around the feet, a little narrower for
+                // a subagent. It is the second cue (after the scarf) of which session a Clawd belongs to.
+                Item {
+                    id: ring
+                    objectName: "clawdRing"
+                    readonly property int cells: clawd.kind === "lead" ? 20 : 16
+                    readonly property int first: 12 - cells / 2
+                    Rectangle {
+                        x: (ring.first + 2) * clawd.spx
+                        y: 13 * clawd.spx
+                        width: (ring.cells - 4) * clawd.spx
+                        height: clawd.spx
+                        color: clawd.accent
+                        opacity: 0.55
+                    }
+                    Rectangle {
+                        x: ring.first * clawd.spx
+                        y: 14 * clawd.spx
+                        width: 2 * clawd.spx
+                        height: clawd.spx
+                        color: clawd.accent
+                    }
+                    Rectangle {
+                        x: (ring.first + ring.cells - 2) * clawd.spx
+                        y: 14 * clawd.spx
+                        width: 2 * clawd.spx
+                        height: clawd.spx
+                        color: clawd.accent
+                    }
+                    Rectangle {
+                        x: (ring.first + 2) * clawd.spx
+                        y: 15 * clawd.spx
+                        width: (ring.cells - 4) * clawd.spx
+                        height: clawd.spx
+                        color: clawd.accent
                     }
                 }
 
-                Accessible.role: Accessible.Button
-                Accessible.name: clawd.info
-                    ? (clawd.kind === "sub"
-                        ? clawd.info.project + ", subagent " + clawd.shortName + (clawd.agent && clawd.agent.type ? " (" + clawd.agent.type + ")" : "")
-                          + (clawd.agent && clawd.agent.detail ? ": " + clawd.agent.detail : "")
-                        : clawd.info.project + ", " + (clawd.info.account ? clawd.info.account.label : "Other") + " account, "
-                          + Format.stateLabel(clawd.info.state) + ": " + clawd.detail)
-                    : clawd.shortName
-                Accessible.onPressAction: office.goRequested(clawd.sid)
-            }
-        }
-    }
+                ClawdSprite {
+                    x: 0
+                    y: 0
+                    pose: clawd.pose
+                    px: clawd.spx
+                    scarf: clawd.scarf
+                    running: office.running
+                }
 
-    // The figures the style does not draw (it holds at most maxFigures): counted near the door. The session list has them all.
-    Rectangle {
-        id: badge
-        objectName: "overflowBadge"
-        visible: office.overflow > 0
-        x: office.style.badge.x
-        y: office.style.badge.y
-        z: 99999
-        width: badgeText.implicitWidth + 12
-        height: office.tagHeight + 2
-        radius: Theme.radii.tag
-        color: Theme.colors.tag
-        border.width: 1
-        border.color: Theme.colors.textMuted
-        Text {
-            id: badgeText
-            objectName: "overflowText"
-            textFormat: Text.PlainText
-            anchors.centerIn: parent
-            text: "+" + office.overflow
-            color: Theme.colors.text
-            font.pixelSize: Theme.fonts.label
-            font.weight: Font.DemiBold
-        }
-        MouseArea {
-            id: badgeHit
-            anchors.fill: parent
-            hoverEnabled: true
-            QQC2.ToolTip {
-                visible: badgeHit.containsMouse
-                delay: 300
-                text: office.overflow + " more Clawds than the office holds. The list shows every session."
+                // The name tag: [chip][text]. The chip is the session's letter on its accent; the text is a lead's project or a
+                // subagent's number (a1), left out in a crowded scene (`chipOnly`: the tooltip has the name). It is never wider
+                // than its Clawd's neighbours leave room for: a lead's up to its sprite plus 4 px (the back row's Clawds stand
+                // 80 px apart and are 72 wide, so the tags of two neighbours do not touch), a subagent's 44 px.
+                Rectangle {
+                    id: tag
+                    objectName: "clawdTag"
+                    visible: !clawd.leaving
+                    readonly property int maxWidth: clawd.kind === "lead" ? Math.min(98, clawd.spriteW + 6) : 44
+                    readonly property int textX: office.chipSize + 3
+                    height: office.tagHeight
+                    width: clawd.chipOnly ? office.chipSize + 2 : Math.min(maxWidth, textX + tagText.implicitWidth + 4)
+                    radius: Theme.radii.tag
+                    x: Math.round((clawd.spriteW - width) / 2)
+                    y: clawd.spriteH + office.tagGap
+                    color: clawd.selected ? Theme.colors.tagSelected : Theme.colors.tag
+                    Rectangle {
+                        objectName: "clawdChip"
+                        x: 1
+                        y: 1
+                        width: office.chipSize
+                        height: office.chipSize
+                        radius: 3
+                        color: clawd.accent
+                        Text {
+                            objectName: "clawdChipText"
+                            textFormat: Text.PlainText
+                            anchors.centerIn: parent
+                            text: clawd.letter
+                            color: Theme.colors.tag
+                            font.pixelSize: 9
+                            font.weight: Font.Bold
+                        }
+                    }
+                    Text {
+                        id: tagText
+                        objectName: "tagText"
+                        visible: !clawd.chipOnly
+                        textFormat: Text.PlainText
+                        x: tag.textX
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, tag.maxWidth - tag.textX - 4)
+                        text: clawd.shortName
+                        elide: Text.ElideRight
+                        color: Theme.colors.text
+                        font.pixelSize: Theme.fonts.label
+                        lineHeight: office.tagHeight
+                        lineHeightMode: Text.FixedHeight
+                    }
+                }
+
+                MouseArea {
+                    id: hit
+                    objectName: "clawdHit"
+                    anchors.fill: parent
+                    enabled: !clawd.leaving
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: office.goRequested(clawd.sid)
+
+                    // The text is from a hook payload: shown as it is, never as rich text (the attached ToolTip
+                    // cannot set textFormat, so this is a ToolTip of its own with a plain Text inside).
+                    QQC2.ToolTip {
+                        id: tip
+                        objectName: "clawdTip"
+                        visible: hit.containsMouse && clawd.tipText.length > 0
+                        delay: 300
+                        text: clawd.tipText
+                        contentItem: Text {
+                            objectName: "clawdTipText"
+                            textFormat: Text.PlainText
+                            text: tip.text
+                            font: tip.font
+                            color: tip.palette.toolTipText
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: clawd.info
+                        ? (clawd.kind === "sub"
+                            ? clawd.info.project + ", subagent " + clawd.shortName + (clawd.agent && clawd.agent.type ? " (" + clawd.agent.type + ")" : "")
+                              + (clawd.agent && clawd.agent.detail ? ": " + clawd.agent.detail : "")
+                            : clawd.info.project + ", " + (clawd.info.account ? clawd.info.account.label : "Other") + " account, "
+                              + Format.stateLabel(clawd.info.state) + ": " + clawd.detail)
+                        : clawd.shortName
+                    Accessible.onPressAction: office.goRequested(clawd.sid)
+                }
             }
         }
-        Accessible.role: Accessible.StaticText
-        Accessible.name: office.overflow + " more Clawds than the office draws"
+
+        // The figures the style does not draw (it holds at most maxFigures): counted near the door. The session list has them all.
+        Rectangle {
+            id: badge
+            objectName: "overflowBadge"
+            visible: office.overflow > 0
+            x: office.style.badge.x
+            y: office.style.badge.y
+            z: 99999
+            width: badgeText.implicitWidth + 12
+            height: office.tagHeight + 2
+            radius: Theme.radii.tag
+            color: Theme.colors.tag
+            border.width: 1
+            border.color: Theme.colors.textMuted
+            Text {
+                id: badgeText
+                objectName: "overflowText"
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: "+" + office.overflow
+                color: Theme.colors.text
+                font.pixelSize: Theme.fonts.label
+                font.weight: Font.DemiBold
+            }
+            MouseArea {
+                id: badgeHit
+                anchors.fill: parent
+                hoverEnabled: true
+                QQC2.ToolTip {
+                    visible: badgeHit.containsMouse
+                    delay: 300
+                    text: office.overflow + " more Clawds than the office holds. The list shows every session."
+                }
+            }
+            Accessible.role: Accessible.StaticText
+            Accessible.name: office.overflow + " more Clawds than the office draws"
+        }
+
     }
 
     Canvas {

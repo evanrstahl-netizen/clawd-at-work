@@ -3,9 +3,11 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Window
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import "../code/format.mjs" as Format
+import "../code/styles.mjs" as Styles
 
 PlasmoidItem {
     id: root
@@ -29,6 +31,18 @@ PlasmoidItem {
     // qmllint enable missing-property
     hideOnWindowDeactivate: !pinned
 
+    // The office style (see code/styles.mjs) is kept in the configuration too. A value the widget does not know (a configuration
+    // written by another version) is the default style, so the popup always draws something.
+    // qmllint disable missing-property
+    readonly property string officeStyle: Styles.styleOf(Plasmoid.configuration.officeStyle).id
+    function chooseOfficeStyle(id) { Plasmoid.configuration.officeStyle = Styles.styleOf(id).id; }
+    // The room the popup may take: the screen the widget is on, less the panels. Plasma's availableScreenRect says that; where it
+    // is not there the screen the popup is on says the same (the popup is not placed at all while it is closed, so these are only
+    // read when it opens).
+    readonly property rect screenRoom: Plasmoid.availableScreenRect && Plasmoid.availableScreenRect.width > 0
+        ? Plasmoid.availableScreenRect : Qt.rect(0, 0, Screen.desktopAvailableWidth, Screen.desktopAvailableHeight)
+    // qmllint enable missing-property
+
     compactRepresentation: CompactClawd {
         backend: store
         expanded: root.expanded
@@ -40,5 +54,9 @@ PlasmoidItem {
         popupOpen: root.expanded
         pinned: root.pinned
         onPinToggled: root.togglePinned()
+        officeStyle: root.officeStyle
+        onOfficeStyleChosen: (id) => root.chooseOfficeStyle(id)
+        availableWidth: root.screenRoom.width
+        availableHeight: root.screenRoom.height
     }
 }

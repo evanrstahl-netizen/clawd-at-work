@@ -51,6 +51,7 @@ Item {
         id: popup
         backend: fake
         popupOpen: false     // closed: no walking, so every item stands where the layout put it
+        officeStyle: "classic"      // the room these tests measure; tst_styles.qml is for the others
     }
 
     // An office of its own, below the popup and outside the window: the style tests set its style and its sessions
@@ -426,8 +427,8 @@ Item {
             show(root.popupScene, "c1");
             popup.menuOpen = false;
             const buttons = collect(popup, function (it) { return it.filled !== undefined && it.primary !== undefined && it.visible; });
-            // header 3, the open row 3, services 4 (Open, Stop, Start, Open), the bar 2
-            compare(buttons.length, 12);
+            // header 4 (New session, Office style, Keep open, Quiet), the open row 3, services 4 (Open, Stop, Start, Open), the bar 2
+            compare(buttons.length, 13);
             for (let i = 0; i < buttons.length; i++) {
                 const b = buttons[i];
                 compare(b.height, Theme.sizes.control, "button '" + b.text + "'");

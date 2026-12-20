@@ -26,6 +26,7 @@ Item {
         id: popup
         backend: be
         popupOpen: be.popupOpen
+        officeStyle: "classic"
     }
 
     // What `clawd-status services` says: a render server with a job queue (3 jobs, so "Running · 3 jobs"), a stopped model

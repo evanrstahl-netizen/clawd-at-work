@@ -218,7 +218,7 @@ const open = {
 
 export const STYLES = { open: open, classic: classic, wide: wide, floors: floors };
 export const STYLE_ORDER = ['open', 'classic', 'wide', 'floors'];
-export const DEFAULT_STYLE = 'classic';
+export const DEFAULT_STYLE = 'open';
 
 // The style called `id`; the default one when there is no such style (a configuration can hold anything).
 export function styleOf(id) {
