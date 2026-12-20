@@ -1,0 +1,8 @@
+{
+  "_comment": "Placeholder model names and made-up numbers: replace both with your own, and save the file as prices.json in this folder. Prices are per million tokens. A model needs all four prices to get an estimate; context_limit is optional (it is used only when Claude Code did not report the model's window). Nothing here is a real price.",
+  "currency": "$",
+  "models": {
+    "example-model-large": {"input": 1.0, "output": 2.0, "cache_read": 3.0, "cache_write": 4.0, "context_limit": 200000},
+    "example-model-small": {"input": 0.1, "output": 0.2, "cache_read": 0.3, "cache_write": 0.4}
+  }
+}
