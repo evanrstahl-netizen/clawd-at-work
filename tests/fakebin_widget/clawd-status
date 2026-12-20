@@ -1,7 +1,9 @@
 #!/bin/bash
 # Stand-in for bin/clawd-status in the widget's QML tests (tests/test_widget_qml.py). Appends one line with its
 # arguments to $FAKE_WIDGET_DIR/calls.log and prints a canned answer:
-#   sessions   $FAKE_WIDGET_DIR/sessions.json, else an empty session list (sessions.hang: never answers)
+#   sessions   $FAKE_WIDGET_DIR/sessions.json, else (with the file sessions.agents) a canned document of two sessions, the second
+#              of them with subagents and their `agents` list as `clawd-status sessions` gives it (see docs/INTERNALS.md), else an
+#              empty session list (sessions.hang: never answers)
 #   services   $FAKE_WIDGET_DIR/services.json (exit 1 and no output when the file is missing; services.hang: never answers)
 #   history    $FAKE_WIDGET_DIR/history.json (exit 1 and no output when the file is missing; history.hang makes it never answer and
 #              history.delay, a number of seconds, makes it answer that late), with every {{now}}, {{now-90}} or
@@ -14,6 +16,12 @@ case $1 in
         [[ -f $FAKE_WIDGET_DIR/sessions.hang ]] && exec sleep 8     # never answers (see history.hang)
         if [[ -f $FAKE_WIDGET_DIR/sessions.json ]]; then
             cat "$FAKE_WIDGET_DIR/sessions.json"
+        elif [[ -f $FAKE_WIDGET_DIR/sessions.agents ]]; then
+            # api-server: three subagents, one of them still being briefed (so the lead is in the meeting room), one at the
+            # terminal and one reading; docs-site: a working session without subagents
+            cat <<'JSON'
+{"sessions":[{"session_id":"fake-docs-site","cwd":"/home/user/projects/docs-site","project":"docs-site","state":"working","activity":"write","detail":"Edit · index.md","since":1800000000,"turn_started":1799999900,"subagents":0,"subagent_ids":[],"subagent_started":[],"agents":[],"stop_pending":false,"waiting_agent":null,"pid":4000,"pid_start":"1000","host":"konsole","konsole":{"service":"org.kde.konsole-4000","window":"/Windows/1","session":"/Sessions/1"},"account":{"label":"Personal","color":"#ffe08a"},"station":"write","rank":3,"age_s":40},{"session_id":"fake-api-server","cwd":"/home/user/projects/api-server","project":"api-server","state":"working","activity":"bash","detail":"Agent · survey the tests","since":1799999950,"turn_started":1799999900,"subagents":3,"subagent_ids":["agent-1","agent-2","agent-3"],"subagent_started":[1799999990,1799999995,1800000000],"agents":[{"id":"agent-1","type":"general-purpose","activity":"read","detail":"Read · sampler.py","waiting":false,"since":1799999992},{"id":"agent-2","type":"Explore","activity":"bash","detail":"Bash · npm test","waiting":false,"since":1799999996},{"id":"agent-3","type":"general-purpose","activity":"brief","detail":"Briefing","waiting":false,"since":1800000000}],"stop_pending":false,"waiting_agent":null,"pid":4001,"pid_start":"1001","host":"konsole","konsole":{"service":"org.kde.konsole-4000","window":"/Windows/1","session":"/Sessions/2"},"account":{"label":"Work","color":"#5aa9e6"},"station":"meeting","rank":3,"age_s":50}],"quiet":false,"history":true,"most_urgent":"working","waiting":0}
+JSON
         else
             echo '{"sessions":[],"waiting":0,"most_urgent":"","quiet":false}'
         fi

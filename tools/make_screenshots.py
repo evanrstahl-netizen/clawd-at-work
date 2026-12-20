@@ -43,12 +43,18 @@ ACCOUNTS = {"Personal": "#ffe08a", "Work": "#5aa9e6"}  # config/accounts.default
 RANK = {"waiting": 5, "error": 4, "working": 3, "done": 2, "ready": 1, "idle": 0}
 
 
-def session(sid, project, account, state, detail, age, activity="none", subagents=0, stop_pending=False):
-    """One entry of `clawd-status sessions`: the session file the hook writes, plus station, rank and age_s."""
+def agent(n, activity, detail, age, type_="general-purpose"):
+    """One entry of a session's `agents` as `clawd-status sessions` gives it: the subagent's own activity and detail."""
+    return {"id": f"agent-{n}", "type": type_, "activity": activity, "detail": detail, "waiting": False, "since": NOW - age}
+
+
+def session(sid, project, account, state, detail, age, activity="none", subagents=0, stop_pending=False, agents=()):
+    """One entry of `clawd-status sessions`: the session file the hook writes, plus station, rank, age_s and the agents.
+    The lead is in the meeting room while one of its agents is being briefed (activity `brief`)."""
     shown = "idle" if state == "done" and age >= 600 else state
     if shown != "working":
         station = shown
-    elif subagents > 0:
+    elif any(a["activity"] == "brief" for a in agents):
         station = "meeting"
     else:
         station = activity if activity in ("think", "read", "write", "bash", "web") else "think"
@@ -62,8 +68,9 @@ def session(sid, project, account, state, detail, age, activity="none", subagent
         "since": NOW - age,
         "turn_started": NOW - age - 200,
         "subagents": subagents,
-        "subagent_ids": [f"agent-{i}" for i in range(subagents)],
-        "subagent_started": [NOW - age] * subagents,
+        "subagent_ids": [a["id"] for a in agents],
+        "subagent_started": [NOW - age] * len(agents),
+        "agents": list(agents),
         "stop_pending": stop_pending,
         "waiting_agent": "" if state == "waiting" else None,
         "pid": 4000,
@@ -94,7 +101,8 @@ def document(sessions, quiet=False):
 POPUP_SESSIONS = [
     session("demo-docs-site", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 134),
     session("demo-api-server", "api-server", "Work", "working", "waiting on 3 subagents", 95,
-            activity="think", subagents=3, stop_pending=True),
+            activity="think", subagents=3, stop_pending=True,
+            agents=[agent(1, "brief", "Briefing", 95), agent(2, "read", "Read · routes.py", 40), agent(3, "bash", "Bash · pytest", 12, "Explore")]),
     session("demo-blog", "blog", "Personal", "working", "Edit · index.md", 48, activity="write"),
     session("demo-sandbox", "sandbox", "Work", "working", "Read · README.md", 12, activity="read"),
     session("demo-sketchbook", "sketchbook", "Personal", "done", "Finished · 3 m 40 s", 260),
@@ -231,7 +239,7 @@ STATIONS = document([
     session("st-bash", "my-project", "Work", "working", "Bash · npm test", 70, activity="bash"),
     session("st-web", "notes", "Personal", "working", "WebSearch · pixel fonts", 80, activity="web"),
     session("st-meeting", "api-server", "Work", "working", "waiting on 3 subagents", 90, activity="think", subagents=3,
-            stop_pending=True),
+            stop_pending=True, agents=[agent(1, "brief", "Briefing", 90), agent(2, "brief", "Briefing", 90), agent(3, "brief", "Briefing", 90)]),
     session("st-waiting", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 100),
     session("st-ready", "demo-app", "Work", "ready", "New session", 110),
     session("st-done", "website", "Personal", "done", "Finished · 3 m 40 s", 120),

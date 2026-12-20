@@ -8,12 +8,16 @@
 #
 # sessions: reads $CLAWD_STATE_DIR/sessions/*.json (default state dir: ~/.local/state/clawd-panel), which
 # clawd-hook writes, and prints
-#   {"sessions": [<the file, with state, station, rank and age_s>], "quiet": bool, "history": bool,
+#   {"sessions": [<the file, with state, station, rank, age_s and agents>], "quiet": bool, "history": bool,
 #    "most_urgent": state|null, "waiting": int}
 # sorted by rank (waiting 5, error 4, working 3, done 2, ready 1, idle 0), then by `since` (the session that has been
 # in its state longest first), then by id. A `done` session whose `since` is 600 s or more old is shown as `idle`.
-# `station` is where the office puts the session's Clawd: a working session's activity (think|read|write|bash|web;
-# anything else is think), `meeting` while it has subagents, otherwise its state. age_s is now - since, never below 0.
+# `station` is where the office puts the session's Clawd: `meeting` while the session is working and one of its agents is being
+# briefed (activity `brief`), otherwise a working session's activity (think|read|write|bash|web; anything else is think),
+# and any other session's state. age_s is now - since, never below 0.
+# `agents` is what each subagent of the session is doing, from the hook's records: [{id, type, activity (brief|think|read|
+# write|bash|web), detail, waiting, since}] in start order, at most 64, every text one plain line (id and type at most 64
+# characters, detail 80), `waiting` when the session waits for you with this agent's question open. [] for a file without records.
 # A session whose process is gone (no /proc/<pid>, or field 22 of its stat line differs from pid_start) is dropped
 # and its files are deleted: <sid>.json, .<sid>.lock and notified/<sid>. So are lock files that have no .json and are
 # more than 60 s old. A file that is not a session document (half written, wrong shape) is skipped and left alone.
@@ -135,12 +139,14 @@ margin=2            # seconds of room around the moment a prompt or a turn began
 hold=5              # seconds an approval stays shown after the command's shell was last seen (see remember_approval)
 max_children=64     # a process with more children than this is not looked into: nothing is said about it
 
-# The two jq programs share these: a rank per state, and the office station of a record.
+# The two jq programs share these: a rank per state, and the office station of a record: a working session is in the meeting
+# room while one of its agents (the cleaned `agents` list of the record) is being briefed, and otherwise at the station of
+# its own activity, with agents or without.
 read -r -d '' jq_common <<'JQ'
 def rank: {waiting: 5, error: 4, working: 3, done: 2, ready: 1, idle: 0};
 def station($state; $d):
   if $state != "working" then $state
-  elif ($d.subagents | type) == "number" and $d.subagents > 0 then "meeting"
+  elif ($d.agents | type) == "array" and ($d.agents | any(.activity == "brief")) then "meeting"
   elif ["think", "read", "write", "bash", "web"] | index($d.activity) then $d.activity
   else "think" end;
 JQ
@@ -401,7 +407,7 @@ infer() {
 read -r -d '' jq_overlay <<'JQ'
 def corrected($r; $since; $extra):
   $r + {hook_state: $r.state, hook_since: $r.since, state_source: "inferred", since: $since, age_s: ([$now - $since, 0] | max)} + $extra
-  | .rank = rank[.state] | .station = station(.state; .);
+  | .rank = rank[.state] | .agents = [.agents[] | . + {waiting: false}] | .station = station(.state; .);
 . as $recs
 | [ $recs[]
     | . as $r
@@ -428,7 +434,7 @@ cmd_sessions() {
         name=${name%.json}
         [[ $name =~ $sid_re && -f $f ]] || continue   # a folder or a fifo named like a session is not one
         content=
-        IFS= read -r -N 65536 content < "$f"   # a session file is under 2 KB; a bigger one is not ours
+        IFS= read -r -N 65536 content < "$f"   # a session file is under 20 KB (64 records of subagents); a bigger one is not ours
         [[ -n $content ]] && args+=("$name" "$content")
     done
 
@@ -438,6 +444,27 @@ cmd_sessions() {
     # record. Every field before the record is free of tabs and line breaks: the record is JSON, which has none.
     local program
     read -r -d '' program <<'JQ'
+# a text of the record as one plain line of at most $max characters (the hook's own are, but a file can be edited by hand)
+def plain($max): if type == "string"
+  then (.[0:400] | gsub("[\\p{C}\\p{Z}]+"; " ") | sub("^ "; "") | sub(" $"; "") | if length > $max then .[0:$max - 1] + "…" else . end)
+  else "" end;
+def stamp: if type == "number" and . >= 0 and . <= 1e12 then floor else null end;
+# The `agents` of a session: the hook's records {id, type, activity, detail, since, started} in the shape the widget gets,
+# {id, type, activity, detail, waiting, since}, in start order and at most 64 (the newest). `waiting` is the session waiting
+# for you with this agent's question open (the record's `waiting_agent`); an activity that is not one of the six is `think`;
+# a record without a usable id is left out. A file without records (the previous hook's) has none.
+def agents($d; $state):
+  [ ($d.agents | if type == "array" then .[] else empty end)
+    | select(type == "object")
+    | . as $a
+    | ($a.id | if type == "string" then . else "" end) as $raw
+    | {id: ($raw | plain(64)), type: ($a.type | plain(64)),
+       activity: ($a.activity | if . == "brief" or . == "think" or . == "read" or . == "write" or . == "bash" or . == "web" then . else "think" end),
+       detail: ($a.detail | plain(80)),
+       waiting: ($state == "waiting" and $raw != "" and $d.waiting_agent == $raw),
+       since: (($a.since | stamp) // ($a.started | stamp) // $now)}
+    | select(.id != "") ] | .[-64:];
+
 $ARGS.positional as $p
 | [ range(0; $p | length; 2) as $i
     | $p[$i] as $sid
@@ -451,12 +478,14 @@ $ARGS.positional as $p
     | ([$now - ($d.since | floor), 0] | max) as $age
     | (if $d.state == "done" and $age >= 600 then "idle" else $d.state end) as $state
     | probe($state; $d) as $probe
+    | agents($d; $state) as $agents
     | { sid: $sid, since: $d.since, state: $state, pid: ($d.pid | tostring),
         start: ($d.pid_start | if type == "string" and test("^[0-9]+$") then . else "-" end),
         probe: $probe, cut: (if $probe == "approve" and cut($d) then "1" else "0" end),
         cmd: (if $probe == "approve" then command($d) else "" end),
         second: ($d.since | second), turn: ($d.turn_started | second),
-        rec: ($d + {state: $state, station: station($state; $d), rank: rank[$state], age_s: $age}) } ]
+        rec: ($d + {state: $state, agents: $agents, station: station($state; {activity: $d.activity, agents: $agents}),
+                    rank: rank[$state], age_s: $age}) } ]
 | sort_by([-.rec.rank, .since, .sid])
 | .[]
 | [.sid, .pid, .start, .state, .probe, .cut, .cmd, .second, .turn, (.rec | tojson)]

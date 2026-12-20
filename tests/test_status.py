@@ -150,7 +150,8 @@ class SessionDocument(StatusCase):
         doc = self.doc("sessions")
         self.assertEqual(len(doc["sessions"]), 1)
         got = doc["sessions"][0]
-        self.assertEqual(set(got), SESSION_KEYS | {"station", "rank", "age_s"})
+        self.assertEqual(set(got), SESSION_KEYS | {"station", "rank", "age_s", "agents"})
+        self.assertEqual(got["agents"], [])      # a file without records (the previous hook's) has no agents
         for key in SESSION_KEYS:
             self.assertEqual(got[key], written[key], key)
         self.assertEqual((got["station"], got["rank"], got["age_s"]), ("bash", 3, 42))
@@ -180,9 +181,11 @@ class SessionDocument(StatusCase):
             ("working", "none", 0, 5, "think"),
             ("working", "something-new", 0, 5, "think"),
             ("working", 7, 0, 5, "think"),
-            ("working", "bash", 1, 5, "meeting"),
-            ("working", "write", 3, 5, "meeting"),
-            ("working", "none", 2, 5, "meeting"),
+            # subagents that are only counted (no records, as in a file from the previous hook) are not in the meeting room:
+            # the station follows the session's own activity, as for a session without subagents (see test_hook_agents)
+            ("working", "bash", 1, 5, "bash"),
+            ("working", "write", 3, 5, "write"),
+            ("working", "none", 2, 5, "think"),
             ("waiting", "none", 0, 5, "waiting"),
             ("waiting", "write", 2, 5, "waiting"),
             ("done", "none", 0, 5, "done"),
@@ -1225,11 +1228,13 @@ class Overlay(StatusCase):
 
     def test_a_prompt_of_a_subagent_is_matched_the_same_way(self):
         self.put(state="waiting", activity="none", detail="Wants to run Bash: make -j8", since=T0 - 100, waiting_agent="agent-7",
-                 subagents=1, subagent_ids=["agent-7"])
+                 subagents=1, subagent_ids=["agent-7"],
+                 agents=[{"id": "agent-7", "type": "", "activity": "bash", "detail": "Wants to run Bash: make -j8", "since": T0 - 100,
+                          "started": T0 - 100}])
         self.run_bash("make -j8", tick(T0 - 50))
         got = self.one()
-        # a subagent in the meeting room: the station follows the usual rule for a working session
-        self.assertEqual((got["state"], got["station"], got["inferred"]), ("working", "meeting", "approved"))
+        # the station follows the usual rule for a working session: the subagent is no longer being briefed
+        self.assertEqual((got["state"], got["station"], got["inferred"]), ("working", "bash", "approved"))
 
     def test_races_with_the_process_tree_leave_the_hook_state(self):
         self.ask()
@@ -1339,7 +1344,7 @@ class Overlay(StatusCase):
     def test_sessions_with_nothing_to_infer_have_exactly_the_old_keys(self):
         written = self.put(state="working", activity="read", detail="Read · a.py", since=T0 - 20, mtime=T0 - 2)
         got = self.one()
-        self.assertEqual(set(got), set(written) | {"station", "rank", "age_s"})
+        self.assertEqual(set(got), set(written) | {"station", "rank", "age_s", "agents"})
 
     # --- a tool that was interrupted ---
 
@@ -1480,7 +1485,7 @@ class Overlay(StatusCase):
         self.busy(detail="waiting on 1 subagent", activity="think", mtime=T0 - 1500, subagents=1, subagent_ids=["a1"],
                   subagent_started=[T0 - 1600], stop_pending=True)
         got = self.one()
-        self.assertEqual((got["state"], got["station"], got["stale"], got["stale_s"]), ("working", "meeting", True, 1500))
+        self.assertEqual((got["state"], got["station"], got["stale"], got["stale_s"]), ("working", "think", True, 1500))
 
     def test_a_tool_that_may_run_a_long_time_is_marked_only_after_an_hour(self):
         for mtime, stale in ((T0 - 3599, False), (T0 - 3600, True)):

@@ -374,6 +374,27 @@ test('bad subagents values count as zero', () => {
   }
 });
 
+// `clawd-status sessions` also gives each session the `agents` list (what each subagent is doing). This office does not draw
+// them: the minis are the station's and the count's. The lead is in the meeting room only while an agent is being briefed
+// (the status script decides), so once the agents work the station is the lead's own and no mini is drawn.
+test('the agents of a session do not change where it stands or how many minis it gets', () => {
+  const agents = [{ id: 'x', type: '', activity: 'brief', detail: 'Briefing', waiting: false, since: 1 },
+                  { id: 'y', type: 'Explore', activity: 'bash', detail: 'Bash · npm test', waiting: false, since: 2 }];
+  const withAgents = (id, station, subagents) => ({ ...sess(id, station, { subagents }), agents });
+  const out = place([withAgents('a', 'meeting', 2), withAgents('b', 'write', 2)]);
+  const plain = place([sess('a', 'meeting', { subagents: 2 }), sess('b', 'write', { subagents: 2 })]);
+  assert.deepEqual(out, plain);
+  assert.equal(out[0].minis.length, 2);
+  assert.deepEqual(out[1].minis, []);
+});
+
+test('agents of any shape are ignored', () => {
+  for (const agents of [undefined, null, 'text', 7, {}, [], [null, 7, 'x', {}], [{ id: 5, activity: ['brief'] }]]) {
+    const s = { ...sess('a', 'meeting', { subagents: 1 }), agents };
+    assert.deepEqual(place([s]), place([sess('a', 'meeting', { subagents: 1 })]), JSON.stringify(agents));
+  }
+});
+
 test('an unknown or missing station sits on the couch (idle) rather than crashing', () => {
   const out = place([sess('a', 'sideways'), sess('b', undefined)]);
   assert.deepEqual(out.map((o) => [o.pose, o.top, o.px]), [['sleeping', 284, 4], ['sleeping', 284, 4]]);

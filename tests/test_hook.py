@@ -969,7 +969,10 @@ class StopWithLiveSubagents(HookCase):
         got = json.loads(done.stdout)["sessions"][0]
         for key in ("state", "detail", "subagents", "subagent_ids", "stop_pending"):
             self.assertEqual(got[key], written[key], key)
+        # both subagents are still being briefed, so the lead is in the meeting room; their records are passed on, cleaned
         self.assertEqual((got["state"], got["station"]), ("working", "meeting"))
+        self.assertEqual([(a["id"], a["activity"], a["detail"], a["waiting"]) for a in got["agents"]],
+                         [("a", "brief", "Briefing", False), ("b", "brief", "Briefing", False)])
 
 
 class WaitingAgent(HookCase):

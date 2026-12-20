@@ -127,7 +127,7 @@ Item {
             be.cancelConfirm();
             be.questionGraceMs = 500;
             popup.menuOpen = false;
-            sh("rm -f '" + root.fakeDir + "/sessions.json'");
+            sh("rm -f '" + root.fakeDir + "/sessions.json' '" + root.fakeDir + "/sessions.agents'");
             findChild(be, "sessionsTimer").start();
             setServices(root.running());
         }
@@ -790,6 +790,59 @@ Item {
             verify(texts.indexOf("inferred: approved · Running Bash: git push") >= 0, "tooltips: " + JSON.stringify(texts));
             verify(texts.indexOf("no activity for 15 m · Thinking") >= 0, "tooltips: " + JSON.stringify(texts));
             verify(texts.indexOf("Read · a.py") >= 0, "tooltips: " + JSON.stringify(texts));
+        }
+
+        // ---- the agents of a session (`agents` in `clawd-status sessions`): this widget does not show them and they change nothing
+        // in it. The meeting room is the station's: minis are drawn while the station is `meeting` and not when it is not ----
+
+        function test_the_agents_of_a_session_change_nothing_and_the_minis_follow_the_station() {
+            const agents = [
+                { id: "a", type: "general-purpose", activity: "brief", detail: markup, waiting: false, since: 10 },
+                { id: "b\nb", type: "", activity: "bash", detail: "Bash · npm test", waiting: true, since: 20 },
+                { id: "<c>", type: "Explore", activity: "read", detail: "Read · x", waiting: false, since: 30 },
+            ];
+            setSessions([
+                session("a", { state: "working", station: "meeting", activity: "think", subagents: 3, detail: "Edit · index.md", agents: agents }),
+                session("b", { agents: [] }),
+                session("c"),
+            ]);
+            tryVerify(function () { return be.sessionModel.count === 3; }, 5000);
+            const office = child("office");
+            compare(office.minis.length, 3);
+            const rows = collectNamed(popup, "rowDetail");
+            compare(rows.length, 3);
+            compare(rows[0].text, "Edit · index.md");           // the lead's own detail: nothing of the agents in it
+            compare(be.sessions[0].agents.length, 3);
+            // the agents' work has begun: nobody is being briefed, the lead is at its own station and no minis are drawn
+            setSessions([
+                session("a", { state: "working", station: "write", activity: "write", subagents: 3, detail: "Edit · index.md",
+                               agents: agents.map(function (x) { return Object.assign({}, x, { activity: "write" }); }) }),
+                session("b", { agents: [] }),
+                session("c"),
+            ]);
+            tryVerify(function () { return office.minis.length === 0; }, 5000);
+            compare(collectNamed(popup, "rowDetail")[0].text, "Edit · index.md");
+            // agents of every shape (a widget of today ignores them, and so must not be hurt by them)
+            setSessions([
+                session("a", { agents: "text" }), session("b", { agents: null }), session("c", { agents: [null, 7, "x", {}, { id: 5 }] }),
+                session("d", { agents: [{ id: "x", activity: "dance", detail: 5, type: ["y"], waiting: "yes", since: "never" }] }),
+            ]);
+            tryVerify(function () { return be.sessionModel.count === 4; }, 5000);
+            compare(be.sessionModel.get(0).sid, "a");
+        }
+
+        function test_the_fakes_canned_sessions_with_agents_are_read_without_a_problem() {
+            // no sessions.json, but the flag file: tests/fakebin_widget/clawd-status prints its canned document of two sessions
+            put("sessions.agents", "");
+            pollSessionsNow();
+            tryVerify(function () { return be.sessionModel.count === 2; }, 5000);
+            const lead = be.sessions[1];
+            compare(lead.station, "meeting");
+            compare(lead.agents.length, 3);
+            compare(lead.agents[2].activity, "brief");
+            compare(be.sessions[0].agents.length, 0);
+            compare(child("office").minis.length, 3);
+            sh("rm -f '" + root.fakeDir + "/sessions.agents'");
         }
 
         function test_a_note_goes_away_with_the_next_poll() {

@@ -4,6 +4,7 @@
 # folders; the real ones are never touched.
 #   1. 5 live session files, nothing to correct (the steady state). The sessions belong to this script's own process, so
 #      none of them is pruned.
+#   1b. The same 5 sessions with 6 subagents each (30 records of what a subagent is doing: the cleaned `agents` of each session).
 #   2. 5 live session files of which 3 are corrected: a prompt whose Bash command is running (approved), a Bash tool whose
 #      command is gone (interrupted) and a session that has been quiet for 12 minutes (stale). That is the dearest case: the
 #      process tree is read, `stat` runs once and a second jq call puts the corrected records in order.
@@ -15,6 +16,7 @@
 #      pattern is not there, so each is guarded; this line is what notices an unguarded one.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
+status=${CLAWD_STATUS:-$root/bin/clawd-status}   # CLAWD_STATUS=<path> times another copy of the script (the one before a change)
 tmp=$(mktemp -d)
 bg=()
 many=
@@ -47,7 +49,7 @@ measure() {
     shift
     for ((i = 0; i < runs; i++)); do
         s=${EPOCHREALTIME/./}
-        "$root/bin/clawd-status" "${@:-sessions}" > /dev/null
+        "$status" "${@:-sessions}" > /dev/null
         e=${EPOCHREALTIME/./}
         times+=($((e - s)))
     done
@@ -68,8 +70,22 @@ for state in waiting error working done ready; do
     i=$((i + 1))
     write_session "$i" "$state" read "Read · sampler.py" $((30 * i)) null "$me" "$my_start"
 done
-"$root/bin/clawd-status" sessions | jq -e '(.sessions | length) == 5 and ([.sessions[] | has("state_source")] | any | not)' > /dev/null
+"$status" sessions | jq -e '(.sessions | length) == 5 and ([.sessions[] | has("state_source")] | any | not)' > /dev/null
 measure "steady state, nothing to correct"
+
+# 1b. 5 sessions with 6 agents each, as the hook writes them: a record with a detail of its own and a type
+for i in 1 2 3 4 5; do
+    sid=00000000-0000-4000-8000-00000000000$i
+    agents=
+    for a in 1 2 3 4 5 6; do
+        agents+=${agents:+,}$(printf '{"id":"agent%d%d00000000000001","type":"general-purpose","activity":"bash","detail":"Bash · npm test -- --watch=false","since":%d,"started":%d}' \
+            "$i" "$a" $((EPOCHSECONDS - 20)) $((EPOCHSECONDS - 5)))
+    done
+    jq -c --argjson agents "[$agents]" '. + {subagents: 6, agents: $agents}' "$CLAWD_STATE_DIR/sessions/$sid.json" > "$CLAWD_STATE_DIR/sessions/.$sid.tmp"
+    mv "$CLAWD_STATE_DIR/sessions/.$sid.tmp" "$CLAWD_STATE_DIR/sessions/$sid.json"
+done
+"$status" sessions | jq -e '(.sessions | length) == 5 and ([.sessions[] | (.agents | length) == 6] | all)' > /dev/null
+measure "5 sessions with 6 agents each"
 
 # history: 10 files of 200 lines (the last 5 of them end), one change of state every 20 s
 mkdir -p "$CLAWD_STATE_DIR/history"
@@ -83,7 +99,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
     ((i <= 5)) || printf '{"t":%d,"state":"ended","activity":"none","detail":"Session ended","project":"work","account":{"label":"Work","color":"#5aa9e6"}}\n' \
         $((EPOCHSECONDS - 30)) >> "$CLAWD_STATE_DIR/history/$sid.jsonl"
 done
-"$root/bin/clawd-status" history | jq -e '(.live | length) == 5 and (.ended | length) == 5' > /dev/null
+"$status" history | jq -e '(.live | length) == 5 and (.ended | length) == 5' > /dev/null
 
 measure "history, 10 files of 200 lines" history
 
@@ -101,7 +117,7 @@ write_session 2 working bash "Bash · sleep 300" 300 $((EPOCHSECONDS - 300)) "${
 write_session 3 working think "Thinking" 900 $((EPOCHSECONDS - 900)) "${bg[2]}" "$(start_of "${bg[2]}")"
 touch -d "@$((EPOCHSECONDS - 100))" "$CLAWD_STATE_DIR/sessions/00000000-0000-4000-8000-000000000002.json"
 touch -d "@$((EPOCHSECONDS - 720))" "$CLAWD_STATE_DIR/sessions/00000000-0000-4000-8000-000000000003.json"
-"$root/bin/clawd-status" sessions | jq -e '[.sessions[] | select(.session_id | endswith("1")) | .inferred] == ["approved"]
+"$status" sessions | jq -e '[.sessions[] | select(.session_id | endswith("1")) | .inferred] == ["approved"]
     and ([.sessions[] | select(.session_id | endswith("2")) | .inferred] == ["interrupted"])
     and ([.sessions[] | select(.session_id | endswith("3")) | .stale] == [true])' > /dev/null
 measure "three sessions corrected"
@@ -115,7 +131,7 @@ sleep 1
 write_session 1 waiting none "Wants to run Bash: make -j8" 20 null "$many" "$(start_of "$many")"
 write_session 2 working bash "Bash · sleep 300" 300 $((EPOCHSECONDS - 300)) "$many" "$(start_of "$many")"
 touch -d "@$((EPOCHSECONDS - 100))" "$CLAWD_STATE_DIR/sessions/00000000-0000-4000-8000-000000000002.json"
-"$root/bin/clawd-status" sessions | jq -e '(.sessions | length) == 2 and ([.sessions[] | has("state_source")] | any | not)' > /dev/null
+"$status" sessions | jq -e '(.sessions | length) == 2 and ([.sessions[] | has("state_source")] | any | not)' > /dev/null
 measure "63 child shells, none of them the command"
 
 # set-up 4. One shell whose command line carries a command of 120 KB; the prompt shows the beginning of it.
@@ -127,5 +143,5 @@ bg+=($!)
 sleep 0.5
 prompt="Wants to run Bash: echo ${big:0:55}"$'\u2026'
 write_session 1 waiting none "$prompt" 20 null "$me" "$my_start"
-"$root/bin/clawd-status" sessions | jq -e '[.sessions[] | .inferred] == ["approved"]' > /dev/null
+"$status" sessions | jq -e '[.sessions[] | .inferred] == ["approved"]' > /dev/null
 measure "a 120 KB command line, approved"
