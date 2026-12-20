@@ -205,16 +205,18 @@ Item {
     }
 
     // The windows' openings: sky, clouds, sun or moon, stars, skyline, lit windows, then the mullions. A tall window is the
-    // shipped one (skyparts.js draws it at its place in the shipped room; here it is moved to the style's window).
+    // shipped one (skyparts.js draws it at its place in the shipped room; here it is moved to the style's window); a ribbon
+    // window's rectangles come from office.mjs's ribbonRects().
     Repeater {
         model: office.style.windows
         delegate: Item {
             id: win
             required property var modelData
-            x: modelData.x - Styles.TALL_WINDOW.x
-            y: modelData.y - Styles.TALL_WINDOW.y
+            readonly property bool tall: modelData.kind === "tall"
+            x: tall ? modelData.x - Styles.TALL_WINDOW.x : modelData.x
+            y: tall ? modelData.y - Styles.TALL_WINDOW.y : modelData.y
             Repeater {
-                model: SkyParts.parts
+                model: win.tall ? SkyParts.parts : []
                 delegate: Rectangle {
                     id: part
                     required property var modelData
@@ -232,7 +234,7 @@ Item {
                 }
             }
             Repeater {
-                model: SkyParts.mullions
+                model: win.tall ? SkyParts.mullions : []
                 delegate: Rectangle {
                     required property var modelData
                     x: modelData.x * SkyParts.UNIT
@@ -240,6 +242,19 @@ Item {
                     width: modelData.w * SkyParts.UNIT
                     height: modelData.h * SkyParts.UNIT
                     color: modelData.fill
+                    antialiasing: false
+                }
+            }
+            Repeater {
+                model: win.tall ? [] : OfficeLogic.ribbonRects(win.modelData.w, win.modelData.h, office.skyNow)
+                delegate: Rectangle {
+                    required property var modelData
+                    x: modelData.x
+                    y: modelData.y
+                    width: modelData.w
+                    height: modelData.h
+                    color: modelData.color
+                    opacity: modelData.opacity
                     antialiasing: false
                 }
             }

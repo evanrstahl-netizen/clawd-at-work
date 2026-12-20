@@ -10,12 +10,13 @@
 //   windows             where the sky is painted over the room: { kind: 'tall' | 'ribbon', x, y, w, h }, the opening in px; a
 //                       `tall` one is the shipped window (80 x 88 px, drawn from skyparts.js, moved to x, y), a `ribbon` is a
 //                       low wide opening of any width and height (drawn by windowParts() in office.mjs)
-//   lamps               the ceiling lamps' boxes {x0, x1} (a station label must not run into one)
+//   lamps               the ceiling lamps' boxes {x0, x1, y0, y1} (a station label must not run into one)
 //   labels              the names of the places: { x, y, text } in px
 //   door                where a finished subagent walks to before it leaves the scene: { cx, feet } (a figure's middle and its feet)
 //   badge               the "+N" badge for the figures that are not drawn: { x, y } in px
 //   maxFigures          how many figures the scene draws; the rest are counted in the badge
-//   minFeet             the highest a figure's feet may be when a crowd climbs rows (the back wall's foot)
+//   bands               the floors a crowd may spread over: { min, max } is the highest and the lowest a figure's feet may be on a
+//                       floor (a zone belongs to the band its first place is in); a crowd climbs or sinks rows only inside it
 //   zones               station -> { lead, sub }: the places of that station for a lead and for a subagent
 //
 // A zone is { grow, rows }. `rows` are the places in order: a row { cx, feet, px, dx, dy, n } has `n` places, the k-th at
@@ -41,6 +42,24 @@ function zone(grow, ...rows) {
   return { grow: grow, rows: rows };
 }
 
+// The shipped room's lead places (the same positions as before the styles existed), moved down by `dy` px, and its subagent
+// places (2 px per cell) in the free floor between the two rows and at the meeting table: Wide and Two floors share them.
+function classicZones(dy) {
+  return {
+    think: { lead: zone(1, row(124, 229 + dy, 3, 80, 2)), sub: zone(1, row(84, 286 + dy, 2, 44, 3)) },
+    read: { lead: zone(1, row(276, 229 + dy, 3, 80, 2)), sub: zone(1, row(260, 286 + dy, 2, 44, 3)) },
+    write: { lead: zone(1, row(412, 229 + dy, 3, 80, 2)), sub: zone(1, row(404, 286 + dy, 2, 44, 3)) },
+    bash: { lead: zone(1, row(612, 229 + dy, 3, 80, 2)), sub: zone(1, row(660, 286 + dy, 2, 44, 1)) },
+    web: { lead: zone(1, row(724, 229 + dy, 3, 80, 2)), sub: zone(1, row(676, 229 + dy, 2, 44, 1)) },
+    meeting: { lead: zone(-1, row(448, 364 + dy, 4, -100, 1)), sub: zone(-1, row(276, 366 + dy, 2, 50, 4)) },
+    waiting: { lead: zone(-1, row(88, 364 + dy, 4, -100, 1)), sub: zone(-1, row(172, 366 + dy, 2, 40, 2)) },
+    ready: { lead: zone(-1, row(196, 364 + dy, 4, -100, 1)) },
+    done: { lead: zone(-1, row(560, 364 + dy, 4, -100, 1)) },
+    error: { lead: zone(-1, row(664, 376 + dy, 4, -100, 1)) },
+    idle: { lead: zone(-1, row(768, 344 + dy, 4, -100, 1)) },
+  };
+}
+
 // The shipped room (docs/reference/Office.dc.html): its places are the lead zones below, the same positions as before the
 // styles existed. Back row (feet 229) draws at 3 px per cell, front row (feet 344 to 376) at 4 px; a lead steps +80 px (back row)
 // or -100 px (front row) from the one before. Subagents (2 px per cell) stand in the free floor between the two rows, and in
@@ -53,7 +72,7 @@ const classic = {
   height: 400,
   room: 'office.svg',
   windows: [{ kind: 'tall', x: 692, y: 36, w: 80, h: 88 }],
-  lamps: [{ x0: 208, x1: 220 }, { x0: 352, x1: 364 }, { x0: 552, x1: 564 }, { x0: 672, x1: 684 }],
+  lamps: [{ x0: 208, x1: 220, y0: 0, y1: 24 }, { x0: 352, x1: 364, y0: 0, y1: 24 }, { x0: 552, x1: 564, y0: 0, y1: 24 }, { x0: 672, x1: 684, y0: 0, y1: 24 }],
   labels: [
     { x: 64, y: 6, text: 'Whiteboard · thinking' },
     { x: 226, y: 6, text: 'Bookshelf · reading' },
@@ -65,27 +84,140 @@ const classic = {
     { x: 516, y: 384, text: 'Coffee · finished' },
     { x: 728, y: 384, text: 'Couch · idle' },
   ],
-  door: { cx: 64, feet: 364 },
-  badge: { x: 8, y: 330 },
+  door: { cx: 32, feet: 236 },
+  badge: { x: 112, y: 383 },
   maxFigures: 40,
-  minFeet: 220,
+  bands: [{ min: 220, max: 400 }],
+  zones: classicZones(0),
+};
+
+// Wide: the shipped room, unchanged, and a 460 px wing to its right (a pillar between them): a window and the library on the wing's
+// wall, a bank of terminals, two benches of laptops for the writers and a floor easel to think at. 1280 x 400.
+const wide = {
+  id: 'wide',
+  name: 'Wide',
+  summary: 'The original room and a bullpen wing beside it, on one floor',
+  width: 1280,
+  height: 400,
+  room: 'office-wide.svg',
+  windows: [{ kind: 'tall', x: 692, y: 36, w: 80, h: 88 }, { kind: 'ribbon', x: 844, y: 60, w: 60, h: 48 }],
+  lamps: [
+    { x0: 208, x1: 220, y0: 0, y1: 24 }, { x0: 352, x1: 364, y0: 0, y1: 24 }, { x0: 552, x1: 564, y0: 0, y1: 24 }, { x0: 672, x1: 684, y0: 0, y1: 24 },
+    { x0: 876, x1: 888, y0: 0, y1: 24 }, { x0: 1028, x1: 1040, y0: 0, y1: 24 }, { x0: 1196, x1: 1208, y0: 0, y1: 24 },
+  ],
+  labels: [].concat(classic.labels, [
+    { x: 842, y: 6, text: 'Web' },
+    { x: 894, y: 6, text: 'Library · reading' },
+    { x: 1046, y: 6, text: 'Terminals · shell' },
+    { x: 846, y: 258, text: 'Bullpen · writing' },
+    { x: 1150, y: 372, text: 'Easel · thinking' },
+  ]),
+  door: { cx: 32, feet: 236 },
+  badge: { x: 112, y: 383 },
+  maxFigures: 40,
+  bands: [{ min: 196, max: 400 }],
+  zones: Object.assign(classicZones(0), {
+    web: { lead: classicZones(0).web.lead, sub: zone(1, row(850, 204, 2, 36, 2), row(850, 236, 2, 36, 2)) },
+    read: { lead: classicZones(0).read.lead, sub: zone(1, row(922, 204, 2, 36, 5)) },
+    bash: { lead: classicZones(0).bash.lead, sub: zone(1, row(1102, 204, 2, 36, 3)) },
+    write: { lead: classicZones(0).write.lead, sub: zone(1, row(983, 290, 2, 44, 4), row(983, 380, 2, 44, 4)) },
+    think: { lead: classicZones(0).think.lead, sub: zone(1, row(1170, 340, 2, 42, 2)) },
+    meeting: { lead: classicZones(0).meeting.lead, sub: zone(-1, row(276, 366, 2, 50, 3), row(226, 366, 2, 0, 1)) },
+    waiting: { lead: classicZones(0).waiting.lead, sub: zone(-1, row(172, 366, 2, 40, 3)) },
+  }),
+};
+
+// Two floors: the shipped room on the ground floor (leads, the meeting room, the door), a low loft above it for the subagents
+// (a window, three bookcases, a board, a bank of terminals, four benches of laptops) and a lift tower beside them. 872 x 640.
+const floors = {
+  id: 'floors',
+  name: 'Two floors',
+  summary: 'Leads on the ground floor, their subagents in a loft above it',
+  width: 872,
+  height: 640,
+  room: 'office-floors.svg',
+  windows: [{ kind: 'ribbon', x: 60, y: 24, w: 112, h: 36 }, { kind: 'tall', x: 692, y: 276, w: 80, h: 88 }],
+  lamps: [
+    { x0: 172, x1: 184, y0: 0, y1: 24 }, { x0: 396, x1: 408, y0: 0, y1: 24 }, { x0: 596, x1: 608, y0: 0, y1: 24 },
+    { x0: 208, x1: 220, y0: 240, y1: 264 }, { x0: 352, x1: 364, y0: 240, y1: 264 }, { x0: 552, x1: 564, y0: 240, y1: 264 }, { x0: 672, x1: 684, y0: 240, y1: 264 },
+  ],
+  labels: [].concat(
+    classic.labels.map((l) => ({ x: l.x, y: l.y + 240, text: l.text })),
+    [
+      { x: 60, y: 6, text: 'Loft window · web' },
+      { x: 228, y: 6, text: 'Library · reading' },
+      { x: 484, y: 6, text: 'Board · thinking' },
+      { x: 612, y: 6, text: 'Terminals · shell' },
+      { x: 716, y: 6, text: 'Bullpen · writing' },
+      { x: 838, y: 6, text: 'Lift' },
+    ],
+  ),
+  door: { cx: 32, feet: 476 },
+  badge: { x: 112, y: 623 },
+  maxFigures: 40,
+  bands: [{ min: 100, max: 208 }, { min: 460, max: 640 }],
+  zones: Object.assign(classicZones(240), {
+    web: { lead: classicZones(240).web.lead, sub: zone(1, row(76, 116, 2, 40, 3)) },
+    read: { lead: classicZones(240).read.lead, sub: zone(1, row(224, 116, 2, 40, 2), row(320, 116, 2, 40, 2), row(416, 116, 2, 40, 2)) },
+    think: { lead: classicZones(240).think.lead, sub: zone(1, row(520, 116, 2, 40, 2)) },
+    bash: { lead: classicZones(240).bash.lead, sub: zone(1, row(620, 116, 2, 40, 4)) },
+    write: { lead: classicZones(240).write.lead, sub: zone(1, row(68, 206, 2, 40, 4), row(244, 206, 2, 40, 4), row(420, 206, 2, 40, 4), row(596, 206, 2, 40, 4)) },
+    meeting: { lead: classicZones(240).meeting.lead, sub: zone(-1, row(276, 606, 2, 50, 3), row(226, 606, 2, 0, 1)) },
+    waiting: { lead: classicZones(240).waiting.lead, sub: zone(-1, row(172, 606, 2, 40, 3)) },
+  }),
+};
+
+// Open plan: one deeper room with three depth rows and the stations as zones that leads and subagents share: the whiteboard and the
+// library corner (two bookcases, a reading rug), a row of three terminals with a pad in front of each, the window, a desk island, and
+// at the front the door lobby, the meeting room, the coffee corner and the couch. Wall figures stand at the back row (a lead at 3 px per
+// cell, a subagent at 2), the rugs and pads carry a middle row, the island, the lobby and the meeting room are the front rows
+// (a lead at 4, a subagent at 3). 1040 x 560.
+const R1 = 228;
+const R2 = 308;
+const open = {
+  id: 'open',
+  name: 'Open plan',
+  summary: 'One deep room, the stations as zones that a lead and its subagents share',
+  width: 1040,
+  height: 560,
+  room: 'office-open.svg',
+  windows: [{ kind: 'tall', x: 908, y: 36, w: 80, h: 88 }],
+  lamps: [
+    { x0: 76, x1: 88, y0: 0, y1: 24 }, { x0: 244, x1: 256, y0: 0, y1: 24 }, { x0: 552, x1: 564, y0: 0, y1: 24 },
+    { x0: 864, x1: 876, y0: 0, y1: 24 }, { x0: 972, x1: 984, y0: 0, y1: 24 },
+  ],
+  labels: [
+    { x: 96, y: 6, text: 'Whiteboard · thinking' },
+    { x: 264, y: 6, text: 'Library corner · reading' },
+    { x: 572, y: 6, text: 'Terminal row · shell' },
+    { x: 880, y: 6, text: 'Window · web' },
+    { x: 8, y: 262, text: 'Door · needs you' },
+    { x: 340, y: 480, text: 'Desk island · writing' },
+    { x: 72, y: 545, text: 'Meeting room · the lead briefs its subagents' },
+    { x: 724, y: 545, text: 'Coffee · finished' },
+    { x: 912, y: 545, text: 'Couch · idle' },
+  ],
+  door: { cx: 32, feet: 236 },
+  badge: { x: 112, y: 262 },
+  maxFigures: 40,
+  bands: [{ min: 222, max: 540 }],
   zones: {
-    think: { lead: zone(1, row(124, 229, 3, 80, 2)), sub: zone(1, row(84, 286, 2, 44, 3)) },
-    read: { lead: zone(1, row(276, 229, 3, 80, 2)), sub: zone(1, row(260, 286, 2, 44, 3)) },
-    write: { lead: zone(1, row(412, 229, 3, 80, 2)), sub: zone(1, row(404, 286, 2, 44, 3)) },
-    bash: { lead: zone(1, row(612, 229, 3, 80, 2)), sub: zone(1, row(660, 286, 2, 44, 1)) },
-    web: { lead: zone(1, row(724, 229, 3, 80, 2)), sub: zone(1, row(676, 229, 2, 44, 1)) },
-    meeting: { lead: zone(-1, row(448, 364, 4, -100, 1)), sub: zone(-1, row(276, 366, 2, 50, 4)) },
-    waiting: { lead: zone(-1, row(88, 364, 4, -100, 1)), sub: zone(-1, row(172, 366, 2, 40, 2)) },
-    ready: { lead: zone(-1, row(196, 364, 4, -100, 1)) },
-    done: { lead: zone(-1, row(560, 364, 4, -100, 1)) },
-    error: { lead: zone(-1, row(664, 376, 4, -100, 1)) },
-    idle: { lead: zone(-1, row(768, 344, 4, -100, 1)) },
+    think: { lead: zone(1, row(130, R1, 3, 84, 2), row(190, R2, 3, -84, 1)), sub: zone(1, row(190, R1, 2, 36, 2), row(152, R2, 2, 40, 3)) },
+    read: { lead: zone(1, row(300, R1, 3, 84, 2), row(340, R2, 3, 84, 1)), sub: zone(1, row(372, R1, 2, 40, 5), row(360, R2, 2, 40, 5)) },
+    bash: { lead: zone(1, row(620, R1, 3, 84, 2), row(660, R2, 3, 84, 1)), sub: zone(1, row(700, R1, 2, 40, 4), row(700, R2, 2, 40, 5)) },
+    web: { lead: zone(1, row(904, R1, 3, -84, 1), row(940, R2, 3, -40, 2)), sub: zone(1, row(976, R1, 2, 40, 1), row(930, R2, 2, 40, 2)) },
+    write: { lead: zone(-1, row(376, 452, 4, 102, 3)), sub: zone(-1, row(470, 452, 3, 58, 5)) },
+    meeting: { lead: zone(-1, row(256, 524, 4, 100, 1)), sub: zone(-1, row(84, 526, 3, 56, 3), row(36, 526, 3, 0, 1)) },
+    waiting: { lead: zone(-1, row(88, 364, 4, 100, 2)), sub: zone(-1, row(176, 364, 3, 60, 3)) },
+    ready: { lead: zone(-1, row(500, 524, 4, 100, 2)) },
+    done: { lead: zone(-1, row(760, 524, 4, 100, 2)) },
+    error: { lead: zone(-1, row(560, 530, 4, 100, 1)) },
+    idle: { lead: zone(-1, row(952, 524, 4, -100, 1)) },
   },
 };
 
-export const STYLES = { classic: classic };
-export const STYLE_ORDER = ['classic'];
+export const STYLES = { open: open, classic: classic, wide: wide, floors: floors };
+export const STYLE_ORDER = ['open', 'classic', 'wide', 'floors'];
 export const DEFAULT_STYLE = 'classic';
 
 // The style called `id`; the default one when there is no such style (a configuration can hold anything).

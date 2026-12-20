@@ -64,9 +64,11 @@ for (const id of STYLE_ORDER) {
       seen.add(l.text);
     }
     assert.ok(style.door.cx > 0 && style.door.feet > 0 && style.door.feet + 16 <= style.height);
-    assert.ok(style.badge.x >= 0 && style.badge.y >= 0 && style.badge.x + 40 <= style.width && style.badge.y + 20 <= style.height);
+    assert.ok(style.badge.x >= 0 && style.badge.y >= 0 && style.badge.x + 40 <= style.width && style.badge.y + 16 <= style.height);
     assert.ok(Number.isInteger(style.maxFigures) && style.maxFigures >= 30 && style.maxFigures <= 40);
-    assert.ok(style.minFeet > 0 && style.minFeet < style.height);
+    assert.ok(style.bands.length >= 1);
+    for (const b of style.bands) assert.ok(Number.isInteger(b.min) && Number.isInteger(b.max) && b.min > 0 && b.max > b.min && b.max <= style.height, 'a floor band');
+    for (const l of style.lamps) assert.ok(Number.isInteger(l.y0) && l.y1 > l.y0, 'a lamp has its y range');
   });
 
   test(`${id}: a zone for every station and kind, each with places on the floor, in the scene and of a legal size`, () => {
@@ -79,8 +81,8 @@ for (const id of STYLE_ORDER) {
         assert.ok(z.grow === 1 || z.grow === -1, `${where}: grow`);
         assert.ok(z.rows.length >= 1);
         assert.ok(capacity(z) >= 1, `${where}: capacity`);
-        // the largest zones: leads 1 to 8, subagents 1 to 12 places
-        assert.ok(capacity(z) <= 12, `${where}: capacity ${capacity(z)}`);
+        // the largest zones: the loft's writing benches have 16 places
+        assert.ok(capacity(z) <= 16, `${where}: capacity ${capacity(z)}`);
         for (let k = 0; k < capacity(z); k++) {
           const s = slotOf(z, k);
           assert.ok(Number.isInteger(s.cx) && Number.isInteger(s.feet), `${where}: place ${k}`);
@@ -88,7 +90,7 @@ for (const id of STYLE_ORDER) {
           if (kind === 'sub') assert.ok(s.px <= 3, `${where}: a subagent is drawn smaller than a lead`);
           const top = s.feet - 15 * s.px;
           assert.ok(top >= 0 && top + 16 * s.px + 16 <= style.height, `${where}: place ${k} leaves the scene`);
-          assert.ok(s.feet >= style.minFeet, `${where}: place ${k} is up the wall (feet ${s.feet} < ${style.minFeet})`);
+          assert.ok(style.bands.some((b) => s.feet >= b.min && s.feet <= b.max), `${where}: place ${k} (feet ${s.feet}) is on no floor`);
         }
       }
     }

@@ -327,33 +327,13 @@ def mirror(els, axis_x):
     return out
 
 
-def bake_sky(s, x, y, w, h):
-    """A daytime sky painted into the SVG (for windows that are not the shipped one): two bands, clouds, the sun, a skyline."""
-    s.rect(x, y, w, h, "#5aa9e6")
-    s.rect(x, y + h // 2, w, h - h // 2, "#a8d8f8")
-    s.rect(x + 2, y + 2, 6, 2, "#fcfcfc", 0.9)
-    s.rect(x + 4, y + 1, 3, 1, "#fcfcfc", 0.9)
-    s.rect(x + w - 6, y + 1, 4, 4, "#ffe08a")
-    bx = x
-    i = 0
-    hs = [5, 8, 4, 6, 7, 4]
-    ws = [4, 3, 5, 4, 3, 5]
-    while bx < x + w:
-        bw = min(ws[i % 6], x + w - bx)
-        s.rect(bx, y + h - hs[i % 6] * h // 12 - 1, bw, hs[i % 6] * h // 12 + 1, "#5f7896")
-        bx += bw + 1
-        i += 1
-
-
 def window_ribbon(s, x, y, w, h):
-    """A wide low window (a ribbon of sky with mullions every 14 units) in the shipped window's frame tones."""
+    """A wide low window in the shipped window's frame tones: frame, a dark opening (the widget paints the sky into it, with the
+    mullions: office.mjs's ribbonRects()), sill and contact shadow. The frame is x..x+w, y..y+h; the opening is one cell inside
+    it on every side, so (x + 1, y + 1, w - 2, h - 2)."""
     s.rect(x, y, w, h, "#8a939d")
     s.rect(x, y, w, 1, "#c8ced4")
-    bake_sky(s, x + 1, y + 1, w - 2, h - 2)
-    mx = x + 14
-    while mx < x + w - 2:
-        s.rect(mx, y + 1, 1, h - 2, "#8a939d")
-        mx += 14
+    s.rect(x + 1, y + 1, w - 2, h - 2, "#3a414b")      # covered by the sky in the widget
     s.rect(x - 1, y + h, w + 2, 1, "#c8ced4")
     s.rect(x - 1, y + h + 1, w + 2, 1, "#6b7480")
     s.rect(x, y + h + 2, w + 3, 1, SHADOW, 0.4)

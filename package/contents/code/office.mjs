@@ -99,7 +99,7 @@ function labelRects(style) {
 // `above` (each one sprite plus TAG_STRIP). A third of this Clawd's sprite and a third of its own click box must stay free.
 // `tags` are the tags placed before (2 px larger each way) and `labels` the station labels; a spot that also keeps this Clawd's
 // tag (`tagW` wide) clear of both is taken first, and the first spot that only meets the area rule when there is none.
-function findSpot(slot, top, px, maxLeft, above, tags, labels, tagW, style, grow) {
+function findSpot(slot, top, px, maxLeft, above, tags, labels, tagW, style, grow, band) {
   const w = SPRITE_WIDTH * px;
   const h = SPRITE_HEIGHT * px;
   const need = w * h * VISIBLE_SHARE; // of the sprite
@@ -116,7 +116,7 @@ function findSpot(slot, top, px, maxLeft, above, tags, labels, tagW, style, grow
     if (y < 0 || y + h > style.height) break;
     // The name tag must stay in the scene too (every zone's own row leaves room for it).
     if (y + h + TAG_STRIP > style.height) break;
-    if (r > 0 && y + FEET_ROW * px < style.minFeet) break; // not up the back wall
+    if (r > 0 && (y + FEET_ROW * px < band.min || y + FEET_ROW * px > band.max)) break; // stays on its floor
     const lefts = [slot];
     for (let d = SCAN_STEP; slot + inward * d >= 0 && slot + inward * d <= maxLeft; d += SCAN_STEP) lefts.push(slot + inward * d);
     for (let d = SCAN_STEP; slot - inward * d >= 0 && slot - inward * d <= maxLeft; d += SCAN_STEP) lefts.push(slot - inward * d);
@@ -140,6 +140,21 @@ function findSpot(slot, top, px, maxLeft, above, tags, labels, tagW, style, grow
   if (fits !== null) return fits;
   if (best !== null) return { left: best.left, top: best.top };
   return { left: slot, top: top }; // a scene too small for even one row: nothing better exists
+}
+
+// The floor (a band of the style) a place with its feet at `feet` is on: the first whose range holds it, else the nearest.
+function bandOf(style, feet) {
+  let best = style.bands[0];
+  let gap = Infinity;
+  for (let i = 0; i < style.bands.length; i++) {
+    const b = style.bands[i];
+    const d = feet < b.min ? b.min - feet : feet > b.max ? feet - b.max : 0;
+    if (d < gap) {
+      gap = d;
+      best = b;
+    }
+  }
+  return best;
 }
 
 // The zone a figure of `kind` at `station` uses in `style`, with its name: its own, else (a station the style does not give
@@ -191,7 +206,7 @@ export function place(figures, style, options) {
     const maxLeft = Math.max(0, st.width - w);
     const left0 = Math.max(0, Math.min(slot.cx - w / 2, maxLeft));
     const tagW = tagWidth(f, slot.px, chipOnly);
-    const spot = findSpot(left0, slot.feet - FEET_ROW * slot.px, slot.px, maxLeft, above, tags, labels, tagW, st, z.grow);
+    const spot = findSpot(left0, slot.feet - FEET_ROW * slot.px, slot.px, maxLeft, above, tags, labels, tagW, st, z.grow, bandOf(st, slot.feet));
     tags.push(tagRect(spot.left, spot.top, slot.px, tagW, 2));
     // The click box, not just the sprite: the name tag strip below it takes clicks too.
     above.push({ x0: spot.left, y0: spot.top, x1: spot.left + w, y1: spot.top + SPRITE_HEIGHT * slot.px + TAG_STRIP });
@@ -228,4 +243,47 @@ export function sky(date) {
     phase: phase, sky: v.sky, sky2: v.sky2, orb: v.orb, orbX: v.orbX, orbY: v.orbY,
     nightOp: v.nightOp, dayOp: v.dayOp, litOp: v.litOp, bld: v.bld,
   };
+}
+
+// The sky of a ribbon window (a low, wide opening of w x h px, both multiples of 4): rectangles in px, relative to the opening, in drawing
+// order, coloured for `skyNow` (a result of sky()). The shipped, tall window has its sky in skyparts.js; this draws the same pieces
+// (two bands of sky, clouds by day, the sun or moon, stars by night, a skyline with its lit windows) scaled to the opening, then the
+// mullions every 14 cells. Each is { x, y, w, h, color, opacity }.
+export function ribbonRects(w, h, skyNow) {
+  const u = 4;
+  const cols = Math.max(1, Math.round(Number(w) / u));
+  const rows = Math.max(1, Math.round(Number(h) / u));
+  const out = [];
+  const add = (x, y, rw, rh, color, opacity) => {
+    const x0 = Math.max(0, x);
+    const y0 = Math.max(0, y);
+    const x1 = Math.min(cols, x + rw);
+    const y1 = Math.min(rows, y + rh);
+    if (x1 > x0 && y1 > y0 && opacity > 0) out.push({ x: x0 * u, y: y0 * u, w: (x1 - x0) * u, h: (y1 - y0) * u, color: color, opacity: opacity });
+  };
+  const sk = skyNow || sky(new Date());
+  const split = Math.ceil(rows * 0.55);
+  add(0, 0, cols, rows, sk.sky, 1);
+  add(0, split, cols, rows - split, sk.sky2, 1);
+  // clouds, the sun or moon (placed as in the shipped window, scaled), stars
+  add(2, 1, 6, 2, '#fcfcfc', sk.dayOp);
+  add(4, 0, 3, 1, '#fcfcfc', sk.dayOp);
+  const ox = Math.round(((sk.orbX - 173) / 16) * (cols - 4));
+  const oy = Math.round(((sk.orbY - 9) / 18) * (rows - 4));
+  add(ox, oy, 4, 4, sk.orb, 1);
+  add(ox + 2, oy, 2, 2, sk.sky, sk.nightOp);            // the moon's bite
+  for (const [sx, sy] of [[3, 2], [Math.round(cols * 0.35), 4], [Math.round(cols * 0.6), 1], [Math.round(cols * 0.85), 5]]) add(sx, sy, 1, 1, '#fcfcfc', sk.nightOp);
+  // the skyline: buildings along the bottom, a few lit windows
+  const heights = [3, 5, 2, 4, 5, 3];
+  const widths = [4, 3, 5, 4, 3, 5];
+  let bx = 0;
+  for (let i = 0; bx < cols; i++) {
+    const bw = Math.min(widths[i % 6], cols - bx);
+    const bh = Math.max(2, Math.min(rows - 3, heights[i % 6] * Math.ceil(rows / 12)));
+    add(bx, rows - bh, bw, bh, sk.bld, 1);
+    if (bw >= 3 && bh >= 3) add(bx + 1, rows - bh + 1, 1, 1, '#ffe08a', sk.litOp);
+    bx += bw + 1;
+  }
+  for (let mx = 13; mx < cols - 1; mx += 14) add(mx, 0, 1, rows, '#8a939d', 1);
+  return out;
 }

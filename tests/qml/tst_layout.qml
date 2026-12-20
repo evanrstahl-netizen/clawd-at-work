@@ -53,6 +53,15 @@ Item {
         popupOpen: false     // closed: no walking, so every item stands where the layout put it
     }
 
+    // An office of its own, below the popup and outside the window: the style tests set its style and its sessions
+    Office {
+        id: solo
+        objectName: "soloOffice"
+        x: 0
+        y: 1520
+        popupOpen: false
+    }
+
     // ---- the mock scenes (made-up projects, the colours of accounts.default.json) ----
 
     function session(id, project, state, station, extra) {
@@ -86,6 +95,8 @@ Item {
         session("d5", "documentation-done", "done", "done"), session("d6", "documentation-done-2", "done", "done"),
     ]
     // agents: a list of [activity, { type, detail, waiting }]; each becomes {id, type, activity, detail, waiting, since}
+    readonly property var styleIds: ["open", "classic", "wide", "floors"]
+
     function withAgents(s, list) {
         s.agents = list.map(function (a, i) {
             return Object.assign({ id: s.session_id + "-" + (i + 1), type: "general", activity: a[0], detail: a[0] === "brief" ? "" : a[0] + " detail " + (i + 1),
@@ -200,56 +211,71 @@ Item {
 
         // ---- the station labels ----
 
-        // The ceiling lamps of the office drawing (x of each lamp's left edge, and its width): a label belongs after its lamp
-        // and must not run into the next one. docs/reference/Office.dc.html draws them at x = 52, 88, 138 and 168 (4 px units).
-        readonly property var lamps: [{ x0: 208, x1: 220 }, { x0: 352, x1: 364 }, { x0: 552, x1: 564 }, { x0: 672, x1: 684 }]
+        // The ceiling lamps are the style's (`lamps`: the box of each one): a label belongs after its lamp and must not run into the
+        // next one. The shipped room's are docs/reference/Office.dc.html's, at x = 52, 88, 138 and 168 (4 px units).
 
-        function test_station_labels_fit_at_the_system_font() {
-            const office = one("office");
-            const labels = named("stationLabel");
-            compare(labels.length, office.stationLabels.length);
+        function check_labels_at_the_system_font(office, name) {
+            const labels = collect(office, function (it) { return it.objectName === "stationLabel"; });
+            compare(labels.length, office.stationLabels.length, name);
             const rects = labels.map(function (l) {
-                verify(l.width === l.implicitWidth && !l.truncated, "label '" + l.text + "' is cut");
+                verify(l.width === l.implicitWidth && !l.truncated, name + ": label '" + l.text + "' is cut");
                 return Object.assign(rectIn(office, l), { text: l.text });
             });
             for (let i = 0; i < rects.length; i++) {
                 const r = rects[i];
-                verify(r.x0 >= 0 && r.x1 <= office.width && r.y0 >= 0 && r.y1 <= office.height, "'" + r.text + "' leaves the scene: " + JSON.stringify(r) + " in " + office.width + "x" + office.height);
+                verify(r.x0 >= 0 && r.x1 <= office.width && r.y0 >= 0 && r.y1 <= office.height, name + ": '" + r.text + "' leaves the scene: " + JSON.stringify(r) + " in " + office.width + "x" + office.height);
                 for (let j = i + 1; j < rects.length; j++) {
-                    verify(!overlap(r, rects[j], 4), "'" + r.text + "' touches '" + rects[j].text + "'");
+                    verify(!overlap(r, rects[j], 4), name + ": '" + r.text + "' touches '" + rects[j].text + "'");
                 }
-                for (let k = 0; k < tc.lamps.length; k++) {
-                    verify(!overlap(r, { x0: tc.lamps[k].x0, x1: tc.lamps[k].x1, y0: 0, y1: 24 }, 4), "'" + r.text + "' runs into a ceiling lamp");
+                for (let k = 0; k < office.style.lamps.length; k++) {
+                    const lamp = office.style.lamps[k];
+                    verify(!overlap(r, { x0: lamp.x0, x1: lamp.x1, y0: lamp.y0, y1: lamp.y1 }, 4), name + ": '" + r.text + "' runs into a ceiling lamp");
                 }
+            }
+        }
+
+        function test_station_labels_fit_at_the_system_font() {
+            check_labels_at_the_system_font(one("office"), "popup");
+        }
+
+        function test_station_labels_fit_at_the_system_font_in_every_style() {
+            for (const id of root.styleIds) {
+                solo.styleId = id;
+                wait(30);
+                compare(solo.width, solo.style.width, id);
+                check_labels_at_the_system_font(solo, id);
             }
         }
 
         // The labels are placed by hand, so a wider font than the system's must still leave room: each text is measured at
         // each of these families that is installed, and must end 4 px before the next label of its row and before the lamp.
         function test_station_labels_fit_at_other_fonts() {
-            const office = one("office");
             let measured = 0;
             const families = ["Noto Sans", "DejaVu Sans", "Liberation Sans", "Cantarell"];
-            for (let f = 0; f < families.length; f++) {
-                if (Qt.fontFamilies().indexOf(families[f]) < 0) continue;
-                measured += 1;
-                const probe = createTemporaryObject(probeComponent, root, { "font.family": families[f] });
-                const row = office.stationLabels.map(function (l) {
-                    probe.text = l.text;
-                    return { x0: l.x, x1: l.x + probe.implicitWidth, y: l.y, text: l.text };
-                });
-                for (let i = 0; i < row.length; i++) {
-                    verify(row[i].x1 <= office.width, families[f] + ": '" + row[i].text + "' leaves the scene");
-                    for (let j = 0; j < row.length; j++) {
-                        // the next label of the same line, to the right
-                        if (row[i].y !== row[j].y || row[j].x0 <= row[i].x0) continue;
-                        verify(row[i].x1 + 4 <= row[j].x0, families[f] + ": '" + row[i].text + "' runs into '" + row[j].text + "'");
-                    }
-                    if (row[i].y < 24) {
-                        // the next ceiling lamp, to the right
-                        for (let k = 0; k < tc.lamps.length; k++) {
-                            if (tc.lamps[k].x0 <= row[i].x0) continue;
-                            verify(row[i].x1 + 4 <= tc.lamps[k].x0, families[f] + ": '" + row[i].text + "' runs into a ceiling lamp");
+            for (const id of root.styleIds) {
+                solo.styleId = id;
+                wait(30);
+                const office = solo;
+                for (let f = 0; f < families.length; f++) {
+                    if (Qt.fontFamilies().indexOf(families[f]) < 0) continue;
+                    measured += 1;
+                    const probe = createTemporaryObject(probeComponent, root, { "font.family": families[f] });
+                    const row = office.stationLabels.map(function (l) {
+                        probe.text = l.text;
+                        return { x0: l.x, x1: l.x + probe.implicitWidth, y: l.y, text: l.text };
+                    });
+                    for (let i = 0; i < row.length; i++) {
+                        verify(row[i].x1 <= office.width, id + " " + families[f] + ": '" + row[i].text + "' leaves the scene");
+                        for (let j = 0; j < row.length; j++) {
+                            // the next label of the same line, to the right
+                            if (row[i].y !== row[j].y || row[j].x0 <= row[i].x0) continue;
+                            verify(row[i].x1 + 4 <= row[j].x0, id + " " + families[f] + ": '" + row[i].text + "' runs into '" + row[j].text + "'");
+                        }
+                        // the next ceiling lamp of its row, to the right
+                        for (let k = 0; k < office.style.lamps.length; k++) {
+                            const lamp = office.style.lamps[k];
+                            if (lamp.x0 <= row[i].x0 || row[i].y + 13 <= lamp.y0 || row[i].y >= lamp.y1) continue;
+                            verify(row[i].x1 + 4 <= lamp.x0, id + " " + families[f] + ": '" + row[i].text + "' runs into a ceiling lamp");
                         }
                     }
                 }
@@ -266,13 +292,18 @@ Item {
         // ---- the name tags ----
 
         // In each scene no tag may cover a station label or another tag, and every tag stays inside the scene.
-        function check_tags(list, selected, name) {
-            show(list, selected);
-            const office = one("office");
-            const tags = named("clawdTag");
+        function check_tags(list, selected, name, office) {
+            if (office === undefined) {
+                show(list, selected);
+                office = one("office");
+            } else {
+                office.sessions = list;
+                wait(50);
+            }
+            const tags = collect(office, function (it) { return it.objectName === "clawdTag"; });
             // one tag per Clawd: a lead each, and a subagent each (a bare `subagents` count makes that many, at the meeting table)
-            compare(tags.length, list.reduce(function (n, s) { return n + 1 + (s.subagents || 0); }, 0), name + ": one tag per Clawd");
-            const labels = named("stationLabel").map(function (l) { return Object.assign(rectIn(office, l), { text: l.text }); });
+            compare(tags.length, list.reduce(function (n, s) { return n + 1 + (s.agents ? s.agents.length : (s.subagents || 0)); }, 0), name + ": one tag per Clawd");
+            const labels = collect(office, function (it) { return it.objectName === "stationLabel"; }).map(function (l) { return Object.assign(rectIn(office, l), { text: l.text }); });
             const rects = tags.map(function (t) { return rectIn(office, t); });
             for (let i = 0; i < rects.length; i++) {
                 const r = rects[i];
@@ -283,6 +314,21 @@ Item {
                 for (let k = 0; k < labels.length; k++) {
                     verify(!overlap(r, labels[k], 0), name + ": tag " + i + " covers '" + labels[k].text + "'");
                 }
+            }
+        }
+
+        // the screenshots' two scenes in every style: no tag touches another tag or covers a label
+        function test_tags_in_every_style_in_the_normal_and_the_stress_scene() {
+            for (const id of root.styleIds) {
+                solo.styleId = id;
+                solo.sessions = [];
+                wait(30);
+                check_tags(root.agentScene, "", id + " normal", solo);
+                solo.selectedId = "n2";
+                check_tags(root.stressScene, "", id + " stress", solo);
+                solo.selectedId = "";
+                solo.sessions = [];
+                wait(30);
             }
         }
 

@@ -390,3 +390,47 @@ test('sky with an invalid date falls back to now, not to a fixed phase', () => {
   assert.ok(['night', 'dawn', 'day', 'dusk'].includes(v.phase));
   assert.equal(typeof v.sky, 'string');
 });
+
+// ---- the sky of a ribbon window ----
+
+import { ribbonRects } from '../package/contents/code/office.mjs';
+
+test('ribbonRects: rectangles inside the opening, on whole cells, the sky first and the mullions last', () => {
+  for (const [w, h] of [[60, 48], [112, 36], [28, 12], [400, 100]]) {
+    for (const [hh, mm] of [[3, 0], [6, 0], [12, 0], [18, 0], [22, 0]]) {
+      const rects = ribbonRects(w, h, sky(at(hh, mm)));
+      assert.ok(rects.length >= 5, `${w}x${h}`);
+      assert.deepEqual([rects[0].x, rects[0].y, rects[0].w, rects[0].h], [0, 0, w, h], 'the first rectangle is the sky');
+      for (const r of rects) {
+        assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h, `${w}x${h}: ${JSON.stringify(r)} leaves the opening`);
+        assert.ok([r.x, r.y, r.w, r.h].every((v) => Number.isInteger(v) && v % 4 === 0 && v >= 0), `${JSON.stringify(r)} is off the 4 px grid`);
+        assert.match(r.color, /^#[0-9a-fA-F]{6}$/);
+        assert.ok(r.opacity > 0 && r.opacity <= 1);
+      }
+    }
+  }
+  const last = ribbonRects(112, 36, sky(at(12, 0))).slice(-1);
+  assert.ok(last.every((r) => r.color === '#8a939d' && r.w === 4 && r.h === 36), 'mullions: one cell wide, the opening tall');
+});
+
+test('ribbonRects: the colours of the time of day, stars at night, clouds by day, lit windows at dusk', () => {
+  const colors = (h) => new Set(ribbonRects(112, 36, sky(at(h, 0))).map((r) => r.color));
+  assert.ok(colors(12).has('#5aa9e6') && colors(12).has('#a8d8f8') && colors(12).has('#fcfcfc'), 'day: two bands of sky and clouds');
+  assert.ok(colors(23).has('#0c1b33') && colors(23).has('#fcfcfc'), 'night: dark sky and stars');
+  assert.ok(colors(18).has('#4a3f7a') && colors(18).has('#e8734a'), 'dusk');
+  assert.ok(colors(6).has('#5a6fa8') && colors(6).has('#f2a65a'), 'dawn');
+  const white = (h) => ribbonRects(112, 36, sky(at(h, 0))).filter((r) => r.color === '#fcfcfc');
+  assert.ok(white(12).every((r) => r.opacity === 1) && white(12).length === 2 && white(23).every((r) => r.w === 4 && r.h === 4), 'clouds by day (2), 1 cell stars at night');
+  const lit = (h) => ribbonRects(112, 36, sky(at(h, 0))).filter((r) => r.color === '#ffe08a' && r.w === 4 && r.h === 4 && r.opacity < 1).length;
+  assert.ok(lit(6) > 0, 'dawn: some lights are on');
+  // the sun is a 4 x 4 cell square of the orb colour; at night it is the moon
+  for (const h of [3, 6, 12, 18]) assert.ok(ribbonRects(112, 36, sky(at(h, 0))).some((r) => r.color === sky(at(h, 0)).orb && r.w === 16 && r.h === 16), String(h));
+});
+
+test('ribbonRects is the same every time, takes any size and builds on a missing sky', () => {
+  const a = ribbonRects(60, 48, sky(at(12, 0)));
+  assert.deepEqual(ribbonRects(60, 48, sky(at(12, 0))), a);
+  assert.ok(ribbonRects(4, 4, sky(at(12, 0))).length >= 1);
+  assert.ok(ribbonRects(60, 48).length >= 5);
+  assert.ok(ribbonRects(0, 0, sky(at(12, 0))).length >= 1);
+});
