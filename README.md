@@ -22,6 +22,9 @@ and the Clawd character belong to Anthropic. The code is under the MIT licence (
   timeline: how long it worked, waited and sat finished.
 - **A short history:** a "Recently finished" line under the list for the sessions that ended in the last 24 hours, and a
   note in the header, when you open the popup after being away, of what changed meanwhile. See "History".
+- **Tokens and context:** a small meter in each session row (`62% ctx`, turning orange above 80 % and red above 95 %), the split of
+  an opened row's tokens, and each account's total under the list (`Personal 3.1M · Work 870k`). It can be switched off. See
+  "Tokens and context".
 - **Desktop notifications** when a session needs you, hits an error, or finishes a long turn.
 - **A Services section** with a row for each background program you list in a small config file (a render server, a model
   server, a docs preview, ...), with Open, Start and Stop buttons. Stop asks first when it could cost you work. With no
@@ -30,8 +33,9 @@ and the Clawd character belong to Anthropic. The code is under the MIT licence (
 - **A header** with the title and the New session menu, a Keep open switch for the popup and a Quiet switch for GPU runs,
   and under them the summary of your sessions (`1 needs you · 3 working`) and a GPU line.
 
-Claude Code tells the panel what it is doing through hooks. The panel does not read your transcripts and makes no network
-call at all. (Only a command you name in `services.json` as a busy or status command might make one.)
+Claude Code tells the panel what it is doing through hooks. The panel reads no conversation text and makes no network
+call at all. (Only a command you name in `services.json` as a busy or status command might make one.) The one place it opens
+a transcript is for the token counts in it: see "Tokens and context", which says exactly what is read and how to turn it off.
 
 More documents:
 
@@ -277,6 +281,70 @@ recorded permanent: the popup still deletes the files that are past their 24 hou
 delete everything at once: `rm -r ~/.local/state/clawd-panel/history`. The format, the command that
 reads it and the details of the clean-up are in [docs/INTERNALS.md](docs/INTERNALS.md#history).
 
+### Tokens and context
+
+![The session list with a context meter in each row and each account's tokens under it, and the same list with the first row opened: its timeline, then how its tokens split](docs/images/usage.png)
+
+Three things show how much of Claude Code's context a session has used and how many tokens it has used:
+
+- **A meter in each row,** between the detail and the state: `62% ctx` over a thin bar, in the muted colour, in the waiting colour
+  above 80 % and in the error colour above 95 %. Where Claude Code has not said how big the window is, it is only the size
+  (`124k ctx`); right after a compaction, or before a session's first answer, there is no meter. Point at it for the numbers:
+  `Context 124k of 200k (62%) · 1.8M tokens this session · model example-model-large`, and `≈ $1.20` at the end when you have a price
+  table (below).
+- **A line in the opened row,** under the timeline, that splits the session's tokens: `in 1.2M · out 84k · cache read 9.1M · cache write 310k`.
+- **A line under the session list** with each account's total in the account's colour: `Tokens  Personal 3.1M · Work 870k`. Point at
+  an account for its split and for what its sessions that ended in the last 24 hours used. It is not there when usage is off or nothing is known.
+
+**What the numbers are.**
+
+- *Context* is the size of what the session's last request sent, cached tokens included: the input, cache-read and cache-creation
+  tokens of the last answer. It is not a running total, so it falls after a compaction. The window (the 200k above) is what Claude
+  Code reports for the model, so the percentage is of the whole window; Claude Code may compact before it is full.
+- *Tokens* are the input, output and cache-write tokens of every answer in the session, **its subagents' included** (the tooltip says how many
+  came from them). Cache reads are in the opened row's split but not in this number: they read the same context again and are
+  many times the rest. The number is read from the session's transcript file, so a session you resumed in a new file counts from
+  that file's start, and a request that Claude Code makes without recording it as an answer in the transcript (the one that writes the summary of a compaction, for
+  one) may not be in it.
+- A line that says `so far` instead of `this session` means a very long transcript is still being read (128 MB at most in one look).
+
+**What is read, and what never is.** The numbers are in the transcript, the file under `~/.claude/projects` that also holds the whole
+conversation, so this is the one place the panel opens it. It is read by `clawd-status usage`, only for a session that is open, in
+one streaming pass that keeps nothing but numbers: from each answer it takes the message id, the model name, whether it is a subagent's
+and the four counts of its `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`); from a
+compaction only that there was one. No message, prompt, thinking, tool input or tool output is read into a variable, shown, logged
+or written to a file: the other lines are dropped before they are parsed, and what is parsed is thrown away but for those fields.
+The hook does not open a transcript at all; it copies three values of the event it is handed into the session file, the transcript's
+path, the model and the context window's size (the one number Claude Code puts in its payloads about context). What is kept between looks is
+in `~/.local/state/clawd-panel/usage/<session id>.json` (mode 0600 in a folder of 0700): how far each transcript was read, the totals
+for each model, the size of the last answer, and the id of the last one. A session's file goes a day after it ended.
+The popup asks when it opens and every 15 seconds while it is open, never while it is closed, and in Quiet mode only when it opens.
+A look parses only what was added since the last one (about 20 ms with nothing new, 0.1 to 0.4 s the first time for a transcript of 50 MB).
+
+**To turn it off,** create an empty file: `touch ~/.local/state/clawd-panel/no-usage`. The hook then records nothing, `clawd-status usage`
+opens nothing (no session file, no transcript, no price table), deletes what it had kept, and the popup shows no meter and no totals.
+`rm` the file to turn it on again.
+
+**Cost, only if you want it.** A subscription is not billed by the token, so the panel shows no dollar figure unless you give it
+prices, and then always as an estimate (`≈ $1.20`). Copy [config/prices.example.json](config/prices.example.json) to
+`~/.config/clawd-panel/prices.json` and replace its invented model names and numbers with yours:
+
+```json
+{
+  "currency": "$",
+  "models": {
+    "example-model-large": {"input": 1.0, "output": 2.0, "cache_read": 3.0, "cache_write": 4.0, "context_limit": 200000}
+  }
+}
+```
+
+The prices are for a million tokens, for the model names that appear in your tooltips. A model needs all four prices; a session that used
+a model without them has no estimate, and an account's total shows one only when every one of its sessions has. The panel ships no
+real price: they change, so they are yours to keep right. `context_limit` is optional and is used only for a model whose window Claude Code did not report.
+
+Claude Code can also show these numbers itself, in a status line you configure (it hands the command `context_window` and `cost`). The panel does not use
+that and does not touch your status line setting.
+
 ### Two accounts
 
 If you use two Claude Code accounts, the scarf tells them apart: yellow for `Personal` and blue for `Work`, and the label
@@ -436,7 +504,8 @@ file. While the file exists:
 - nothing animates (the panel icon, the office, the sprites);
 - the GPU line is hidden and the widget stops asking for the GPU;
 - the Services section is polled every 60 seconds instead of every 5 (popup open) or 30 (popup closed);
-- the history is read when the popup opens and not again until it is next opened (otherwise: every 15 seconds while open).
+- the history is read when the popup opens and not again until it is next opened (otherwise: every 15 seconds while open), and so are
+  the tokens and the context.
 
 Sessions are polled as before. Nothing turns Quiet mode on by itself. From a shell, `touch ~/.local/state/clawd-panel/quiet`
 and `rm ~/.local/state/clawd-panel/quiet` do the same.
@@ -488,6 +557,11 @@ start with `Claude · `.
 
 **There is no Services section.** `services.json` is missing, is not valid JSON or lists no valid service (an entry needs an
 `id` of letters, digits and dashes). Run `bin/clawd-status services | jq .` to see what the widget reads.
+
+**There is no meter, or no totals line.** The numbers need a session that has told the hook its transcript, which a session does
+at its next event after an upgrade (one that was open before it has none until then), and a file `~/.local/state/clawd-panel/no-usage` turns them
+off. `bin/clawd-status usage | jq .` shows what the widget would read: `"enabled": false` for the switch, an empty `sessions` list for no
+numbers yet. A session whose first answer has not come yet, or that has just compacted, has no context to show.
 
 **Start over.** Close the Claude Code sessions, then `rm ~/.local/state/clawd-panel/sessions/*`. A session that is still
 open writes its file again at its next event.
@@ -551,6 +625,9 @@ widget (every 5 s open, 30 s closed, 60 s quiet) -> bin/clawd-status services [-
 bin/clawd-hook -> ~/.local/state/clawd-panel/history/<session_id>.jsonl (a line for each change of state)
                                                      |
 widget (on opening, then every 15 s while open) -> bin/clawd-status history -> one JSON line
+
+session file's `usage` (transcript path, model, window) + the transcript's token counts -> bin/clawd-status usage -> one JSON line
+widget (on opening, then every 15 s while open) --------------------------------------------^
 ```
 
 Claude Code runs `bin/clawd-hook` on each event and hands it the event on stdin. The hook writes one small JSON file per
@@ -567,7 +644,7 @@ session files. The buttons run `bin/clawd-go`,
 plain JavaScript in `package/contents/code/`, so it can be tested with `node`.
 
 The session files, and the history files beside them, hold the text of your tool commands (cut to 80 characters). They are
-in folders only you can read.
+in folders only you can read. The session file also holds the path of the session's transcript and the model's name (see "Tokens and context").
 [docs/INTERNALS.md](docs/INTERNALS.md) has the full list of fields, every event, and the rules for subagents and open
 prompts.
 
@@ -582,11 +659,12 @@ tests/bench_status.sh
 
 The Python tests need `jq`. They run on temporary folders and never touch your home folder. The scripts in `bin/` are
 tested with fake `systemctl`, `qdbus6`, `konsole`, `systemd-run` and the like in `tests/fakebin*`. `node --test`
-runs the pure logic of the widget (`tests/*.test.mjs`: sprites, office, formats, services, history, theme). The QML itself is run by
+runs the pure logic of the widget (`tests/*.test.mjs`: sprites, office, formats, services, history, usage, theme). The QML itself is run by
 `python3 -m unittest tests.test_widget_qml`, which is part of the first command: it copies the widget to a temporary
 folder, points it at the fake scripts in `tests/fakebin_widget`, and runs `tests/qml/tst_*.qml` under `qmltestrunner` on
 the offscreen platform. It is skipped when `qmltestrunner` or the plasma5support QML module is not installed. The two
-`bench_*.sh` scripts print median times (the hook's limit is 20 ms, with and without a history line).
+`bench_*.sh` scripts print median times (the hook's limit is 20 ms, with and without a history line; the second one also times
+`clawd-status usage` on 5 sessions and on a transcript of 50 MB).
 
 ### The pictures
 
@@ -600,7 +678,7 @@ python3 tools/make_screenshots.py
 It stages a copy of the widget with fake scripts that print canned JSON, renders it with Qt's `qml` on the offscreen
 platform (no desktop session needed) and saves what the widget draws with `Item.grabToImage`. ffmpeg and ImageMagick crop,
 enlarge (nearest neighbour only), label and assemble the results. It needs Qt 6's `qml` and the plasma5support QML module,
-`ffmpeg` and `magick`. Pass a scene name (`popup`, `history`, `header`, `office`, `stations`, `sky`, `panel`, `poses`) to make only
+`ffmpeg` and `magick`. Pass a scene name (`popup`, `history`, `usage`, `header`, `office`, `stations`, `sky`, `panel`, `poses`) to make only
 its pictures, and set `CLAWD_SHOT_OUT=<folder>` to write them somewhere other than `docs/images/`.
 
 ## Layout
@@ -608,13 +686,13 @@ its pictures, and set `CLAWD_SHOT_OUT=<folder>` to write them somewhere other th
 | Path | What |
 |---|---|
 | `bin/clawd-hook` | the hook: events to session files and their history, notifications |
-| `bin/clawd-status` | the JSON the widget polls: `sessions`, `services [--gpu]`, and (on opening) `history` |
+| `bin/clawd-status` | the JSON the widget polls: `sessions`, `services [--gpu]`, and (on opening) `history` and `usage` |
 | `bin/clawd-go` | raises a session's window |
 | `bin/clawd-service` | the Services buttons: open, start, stop a service of `services.json` by its id |
 | `bin/clawd-new-session` | the New session menu: `list` the `Claude · …` Konsole profiles, `open <name>` in a new Konsole window (or tab) |
 | `bin/clawd-launch` | starts a program detached in its own systemd scope, outside plasmashell's cgroup: Konsole, Code, Dolphin |
-| `package/contents/ui/` | the widget's QML: `main.qml` (panel icon and popup), `Backend.qml` (polling and commands), `Popup.qml`, `Office.qml`, `SessionRow.qml`, `Timeline.qml`, `Recent.qml`, `Services.qml`, `ConfirmBar.qml`, `NewSessionMenu.qml`, `CompactClawd.qml`, `ClawdSprite.qml`, `ActionButton.qml` |
-| `package/contents/code/` | the widget's logic, testable with `node`: `office.mjs`, `sprite.mjs`, `format.mjs`, `services.mjs`, `history.mjs`, `theme.mjs` (the colours, type sizes and control sizes every QML file shares), `skyparts.js`; `paths.js` is written by `install.sh` |
+| `package/contents/ui/` | the widget's QML: `main.qml` (panel icon and popup), `Backend.qml` (polling and commands), `Popup.qml`, `Office.qml`, `SessionRow.qml`, `Timeline.qml`, `Recent.qml`, `Services.qml`, `ConfirmBar.qml`, `NewSessionMenu.qml`, `CompactClawd.qml`, `ClawdSprite.qml`, `ActionButton.qml`, and for the tokens `UsageStore.qml` (the poll), `ContextMeter.qml`, `UsageSplit.qml`, `UsageFooter.qml` |
+| `package/contents/code/` | the widget's logic, testable with `node`: `office.mjs`, `sprite.mjs`, `format.mjs`, `services.mjs`, `history.mjs`, `usage.mjs` (the numbers as the popup writes them), `theme.mjs` (the colours, type sizes and control sizes every QML file shares), `skyparts.js`; `paths.js` is written by `install.sh` |
 | `package/contents/images/` | `clawd.svg` and `office.svg` |
 | `kwin/` | the KWin script `clawd-go` loads to raise a window |
 | `tools/settings_merge.py` | adds and removes the hook in a `settings.json` |
@@ -622,6 +700,7 @@ its pictures, and set `CLAWD_SHOT_OUT=<folder>` to write them somewhere other th
 | `tools/make_screenshots.py`, `tools/screenshots/` | make the pictures in `docs/images/` (see "The pictures") |
 | `config/accounts.default.json` | the default `accounts.json` |
 | `config/services.example.json` | the template for `services.json`, which `install.sh` copies when there is none |
+| `config/prices.example.json` | an example of `prices.json`, the optional price table for the cost estimate (invented models and numbers; `install.sh` does not copy it) |
 | `install.sh`, `uninstall.sh` | as above |
 | `docs/` | `ACCOUNTS.md`, `INTERNALS.md`, `VERIFY.md`, the pictures in `images/` and the reference drawings in `reference/` |
 | `tests/` | Python and node tests, the QML tests in `tests/qml/`, the fake commands in `tests/fakebin*`, the two benches |

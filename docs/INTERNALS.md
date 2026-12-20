@@ -6,7 +6,8 @@ use the widget. It is here for when something looks wrong, or when you want to c
 
 Contents: [the hook](#the-hook), [the session file](#the-session-file), [events and states](#events-and-states),
 [subagents and open prompts](#subagents-and-open-prompts), [what clawd-status adds](#what-clawd-status-sessions-adds),
-[what the process tree adds](#what-the-process-tree-adds), [History](#history), [Go to session](#go-to-session),
+[what the process tree adds](#what-the-process-tree-adds), [History](#history), [Tokens and context](#tokens-and-context),
+[Go to session](#go-to-session),
 [Services](#services), [New session](#new-session),
 [Programs the widget starts](#programs-the-widget-starts), [Agent teams](#agent-teams-and-the-meeting-room),
 [The office drawing](#the-office-drawing).
@@ -23,6 +24,11 @@ single `jq` call and without starting another program.
 
 The hook is registered for these 13 events: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure,
 PermissionRequest, PermissionDenied, Notification, SubagentStart, SubagentStop, Stop, StopFailure and SessionEnd.
+
+For [Tokens and context](#tokens-and-context) it also copies three values of the payload into the session file, as they are: the
+transcript's path, the model and the context window's size. It never opens the transcript. They cost about 0.2 ms of the 14.
+Of the payload's `context_window` only `context_window_size` is ever there (the tokens in use are not in any payload), and it
+comes with `model` in the payloads of the tool events, Stop and SubagentStop.
 
 The tool commands in `detail` are untrusted text. The hook folds control characters out of them, cuts them to 80 characters
 and escapes them for notifications. They are still your commands in a file: the state folder is owner-only.
@@ -58,6 +64,7 @@ and escapes them for notifications. They are still your commands in a file: the 
 | `host` | `konsole`, `code` (VS Code), `desktop` (the Claude app) or `other` |
 | `konsole` | `service`, `window` and `session` from Konsole's `KONSOLE_DBUS_*` variables, for `host` `konsole`; otherwise `null` |
 | `account` | `label` and `color` from `accounts.json` |
+| `usage` | `{transcript, model, context_limit}`: the payload's `transcript_path`, `model` and `context_window.context_window_size`, copied as they are (the reader checks them; `null` when the payload had none). The lead's events set `model` and `context_limit` together, a subagent's event (it has an `agent_id`) changes neither, and an event without a model (a prompt, a start) keeps them. The key is missing while the file `no-usage` exists. `clawd-status sessions` does not pass it on. See [Tokens and context](#tokens-and-context) |
 
 ## Events and states
 
@@ -155,8 +162,8 @@ Subagents counted without an `agent_id` have no record and no start time and nev
 {"sessions":[…],"quiet":false,"history":true,"most_urgent":"waiting","waiting":1}
 ```
 
-Each session is its file plus the keys below; the sort order, `most_urgent` and `waiting` are worked out after the process
-tree's corrections (next section).
+Each session is its file (without `usage`, which only `clawd-status usage` reads) plus the keys below; the sort order, `most_urgent`
+and `waiting` are worked out after the process tree's corrections (next section).
 
 - `station`: where the office puts it. A working session is in the `meeting` room while one of its `agents` has the activity
   `brief` (a subagent that started and has not yet run a tool), and otherwise at the station of its own `activity` (`think`,
@@ -525,6 +532,124 @@ opened. A sessions poll that turns the history on while the popup is open reads 
   after it, `ended` those whose end is after it.
 - A row has the same height with or without a timeline to show (the strip and its line are reserved while the history is on), so
   an answer that arrives after the row was opened moves nothing. With the history off the row has neither.
+
+## Tokens and context
+
+`clawd-status usage` says how full each live session's context is and how many tokens it has used, and adds them up for each account.
+The widget asks for it when the popup opens and every 15 seconds while it is open (never while it is closed, in Quiet mode only on
+opening) and the `sessions` poll never does. The README has what a user needs ("Tokens and context"); this is the reference.
+
+### Where the numbers are
+
+Looked at on Claude Code 2.1.353, with a throw-away headless run per question (`claude -p` with a logging hook, `--setting-sources
+project`, `--no-session-persistence`); field names only were kept.
+
+| Source | What it carries | Used |
+|---|---|---|
+| Hook payloads | Every event: `transcript_path`. PreToolUse, PostToolUse, PostToolUseFailure, Stop and SubagentStop: also `model`, `effort` and `context_window`, whose only field is `context_window_size`. Not UserPromptSubmit, SessionStart, SessionEnd or PreCompact (`trigger`, `custom_instructions`). SubagentStop also has `agent_transcript_path`. **No payload carries the tokens in use** | The model and the window's size (the limit), by the hook; the path |
+| The transcript, `transcript_path` | A line for each content block of an answer: `type` `assistant`, `isSidechain`, `message.id`, `message.model` and `message.usage` (`input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`, and more), the same `usage` on every line of one answer. A compaction is a `system` line with `subtype` `compact_boundary`. It is also the file with all the text | The numbers, read as below |
+| Subagent transcripts, `<transcript minus .jsonl>/subagents/agent-<id>.jsonl` | The same lines, with `isSidechain` true | Added to the session's total |
+| A status line | `context_window` (`current_usage`, `used_percentage`, `total_input_tokens`) and `cost`, handed to the command the user configures | Not used: only for those who configure one, and it is theirs |
+
+The context window's size therefore comes from the hook and the tokens from the transcript; that is the least text exposure there is (a status line would
+need a setting of the user's, and the payloads do not have the numbers). A transcript can be tens of megabytes (the measured real case: one of 73 MB with 52
+subagent transcripts of 162 MB; ones of several hundred megabytes exist), so it is read
+once from the start and after that only from where the last look ended.
+
+### What is read
+
+`clawd-status usage` opens, in this order: the session files (for each one's `pid`, `pid_start`, `account` and `usage`; the rest of the file,
+detail line included, is parsed along and dropped), the cache files, `prices.json` (a plain file of at most 64 KB), and for each
+live session its transcript and the files of its subagents. Nothing is opened while `no-usage` exists.
+
+A transcript is read as `tail -c +<offset> | head -c <length> | grep -a -F -e '"type":"assistant"' -e '"subtype":"compact_boundary"' | jq`.
+`grep` keeps the lines of answers and compactions and drops the others, which are never parsed. The `jq` program takes from an answer
+only `message.id` (kept when it is `[A-Za-z0-9_-]{1,64}`), `message.model` (cut to 64 characters, anything outside
+`[A-Za-z0-9._:/@+[]-]` removed), `isSidechain`, and `message.usage`'s four counts (each a number from 0 to 1e15, else 0); from a compaction only that it
+happened. Its output is a state of numbers, a model name and one id. Nothing else of any line reaches a variable, an output or a file; a
+marker planted in every kind of text of a transcript is searched for in the answer, the cache and stderr by the tests, and is
+not there.
+
+An answer is counted once however many lines it has: the line that repeats the id of the last one replaces it. `<synthetic>`
+answers (what an interrupted request leaves, with no usage) are skipped. In the lead's file an answer with `isSidechain` true is
+skipped (a subagent's own file has it); in a subagent's file every answer counts. A line that does not parse, or a number that is not
+one, is skipped or zero, and nothing makes the command fail.
+
+### The numbers
+
+- **Context** is `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` of the last answer of the lead that had any (what the request
+  sent, cached tokens included; the output is not in it). A compaction sets it to unknown until the next answer. It is not a total, and
+  after a compaction it is smaller.
+- **Limit** (`context_limit`): the `context_window_size` the hook recorded, when the recorded model is the model of the last answer (a
+  `[1m]`-style suffix in brackets is ignored); else the user's `context_limit` for that model in `prices.json`; else absent. A
+  model changed in the middle of a session therefore shows no percentage until the next tool event or Stop brings the new model's
+  window. No table of real models is kept here.
+- **Tokens** are `input + output + cache_write` summed over every answer of the lead and of every subagent file; `total_tokens` is the split
+  of all four (cache reads included); `agent_tokens` is the part of `tokens` that came from subagents. A model change keeps the
+  totals for each model apart (at most 16 models, the rest in `other`) so the estimate is right.
+- **Cost** (`cost_estimate`, only with a price table in which every model the session used has all four prices): the sum, over models, of
+  each count times the model's price per million, rounded to 6 decimals. A session with an unpriced model has none, and an account's
+  `cost_estimate` is the sum over those of its sessions that have one, with `cost_sessions` saying how many; the widget writes it in
+  the line only when `cost_sessions` equals `sessions`.
+
+### The answer
+
+```json
+{"enabled":true,"now":1797700500,"priced":true,"currency":"$",
+ "sessions":[{"session_id":"0d2f…","account":{"label":"Personal","color":"#ffe08a"},"model":"example-model-large",
+              "context_tokens":124000,"context_limit":200000,"tokens":1594000,
+              "total_tokens":{"input":1200000,"output":84000,"cache_read":9100000,"cache_write":310000},
+              "agent_tokens":0,"cost_estimate":1.2,"complete":true}],
+ "accounts":[{"label":"Personal","color":"#ffe08a","sessions":1,"tokens":1594000,
+              "total_tokens":{"input":1200000,"output":84000,"cache_read":9100000,"cache_write":310000},
+              "cost_estimate":1.2,"cost_sessions":1,"ended":{"sessions":2,"tokens":420000,"cost_estimate":0.3}}]}
+```
+
+- `enabled` false (the file `no-usage`): `{"enabled":false,"now":…,"priced":false,"sessions":[],"accounts":[]}`, nothing opened.
+- `priced` and `currency` (at most 3 characters, `$` by default): a price table with at least one complete model exists.
+- A session is there when the file it was last told about has been looked at (or its cache says so): a live session whose `usage`
+  has no usable transcript path (not absolute, not `.jsonl`, a `..`, a control character, a link, not a plain file of yours, or not
+  there) has none. A field that is not known is absent: `model`, `context_tokens` (nothing answered yet, or a compaction), `context_limit`, `cost_estimate`.
+- `complete` is false while the transcript has not been read to its end (the budget below) or the session has more subagent files than the cap.
+- `accounts` are sorted by tokens, the biggest first. `sessions` counts the live ones with numbers. `ended` adds up the sessions whose cache is
+  there and whose process is gone, as of their last look (a session that ended between two looks is only as new as the last one).
+
+### The cache
+
+`~/.local/state/clawd-panel/usage/<session id>.json`, mode 0600 in a folder of 0700, one line, through a temporary file (`.<id>.<pid>.tmp`)
+and `mv`. A link or a folder in the place of the folder or of a file is neither read, written nor followed.
+
+```json
+{"v":1,"t":1797700500,"account":{"label":"Personal","color":"#ffe08a"},
+ "m":{"ino":131072,"off":73100000,"st":{"t":{"example-model-large":{"i":3206,"o":2755955,"r":464309181,"w":10528541}},
+                                      "last":{"id":"msg_01…","m":"example-model-large","i":2,"o":1128,"r":209549,"w":912},
+                                      "ctx":{"tokens":210463,"m":"example-model-large"},"model":"example-model-large"}},
+ "a":{"agent-a1b2":{"ino":131075,"off":1877144,"st":{"t":{…},"last":{…},"ctx":null,"model":null}}}}
+```
+
+`m` is the lead's transcript and `a` the subagents' (by file name, at most 512), each with its inode, the offset it was read to (always just
+after a newline: a line still being written is left for the next look) and its state. `t` is the totals for each model (`i` input, `o` output,
+`r` cache read, `w` cache write), `last` the last answer (its id lets the next look replace a response whose lines
+were split over two looks), `ctx` the context after the last answer (null after a compaction), `model` the last answer's model.
+It holds numbers, model names, one id for each file, the account's label and colour (the session file's), and nothing from a conversation.
+
+A look reads a file again from its start when its inode changed (a replaced file) or it is shorter than the offset (a truncated one).
+It reads at most `CLAWD_USAGE_MAX_SCAN` bytes (default 128 MiB) in all, the lead's file first; a longer transcript is read on in steps over the
+next looks, and cuts the budget at a newline (a line longer than what is left is given up). A cache is written when something was read, when
+there was none, and at least every 5 minutes; one that is damaged is started again. A cache whose session is gone is kept for
+`CLAWD_USAGE_TTL` (24 h) from its last write, then deleted; a damaged one of a gone session is deleted at once. With `no-usage` the files and
+the folder are deleted at once. The cost of a look: about 20 ms with nothing new (a `stat` of the files, two `jq` runs), about 60 ms with an answer
+added to each of 5 sessions, and for the first look at a transcript 0.1 s (73 MB, 25 % of it answers), 0.3 s (50 MB, 38 % of it
+answers), 1.5 s for 256 MiB of the densest synthetic shape, which is why the budget is 128 MiB. `tests/bench_status.sh` prints them.
+
+### The widget
+
+`UsageStore.qml` (the `usage` property of `Backend.qml`) runs the command, keeps the last good answer (an unchanged one leaves everything alone;
+three failed polls in a row forget it) and stops its timer for an answer that says `enabled: false`. `code/usage.mjs` makes the texts (tests
+in `tests/usage.test.mjs`): `124k`, `1.8M`, `62%`, `≈ $1.20`, the meter's colour from the theme's `thresholds` (above 80 and 95 whole percent), the tooltips and
+the accounts' segments; every text of the answer (model, labels, currency) is cut to one plain line and drawn as plain text. `ContextMeter.qml`
+is in each row's header (its own column, `Theme.sizes.colContext`; no meter, no room), `UsageSplit.qml` under an opened row's timeline (the row is
+that line taller, only when it has numbers) and `UsageFooter.qml` under the session list (there only when an account has numbers).
 
 ## Go to session
 

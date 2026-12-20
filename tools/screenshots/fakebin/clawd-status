@@ -1,6 +1,7 @@
 #!/bin/bash
 # Stand-in for bin/clawd-status when the widget is rendered for the README pictures (tools/make_screenshots.py).
-# It prints the canned answers that the script put in $CLAWD_SHOT_DIR: sessions.json, services.json and history.json.
+# It prints the canned answers that the script put in $CLAWD_SHOT_DIR: sessions.json, services.json, history.json and usage.json
+# (no usage.json: `usage` fails, as it does for a script that has no numbers, and the popup shows none).
 # The sessions of sessions.json have the keys `clawd-status sessions` gives them, among them `agents` (what each subagent of a
 # session is doing); the demo api-server session has three, one of them still being briefed, so its lead is in the meeting room.
 : "${CLAWD_SHOT_DIR:?}"
@@ -8,5 +9,6 @@ case $1 in
     sessions) cat "$CLAWD_SHOT_DIR/sessions.json" ;;
     services) cat "$CLAWD_SHOT_DIR/services.json" ;;
     history) cat "$CLAWD_SHOT_DIR/history.json" ;;
+    usage) [[ -f $CLAWD_SHOT_DIR/usage.json ]] && cat "$CLAWD_SHOT_DIR/usage.json" ;;
     *) exit 2 ;;
 esac
