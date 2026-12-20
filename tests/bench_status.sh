@@ -6,11 +6,15 @@
 #   2. 5 live session files of which 3 are corrected: a prompt whose Bash command is running (approved), a Bash tool whose
 #      command is gone (interrupted) and a session that has been quiet for 12 minutes (stale). That is the dearest case: the
 #      process tree is read, `stat` runs once and a second jq call puts the corrected records in order.
+#   3. The same two questions asked of a process with 63 children that are all shells (the most clawd-status looks into: it
+#      says nothing about a process with more than 64), none of them the command: every child's start time and command line
+#      is read. Not a case that happens; the bound that makes sure it stays cheap.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 bg=()
-trap 'kill "${bg[@]}" 2> /dev/null || :; rm -rf "$tmp"' EXIT
+many=
+trap 'kill "${bg[@]}" ${many:-} $(cat "/proc/${many:-0}/task/${many:-0}/children" 2> /dev/null) 2> /dev/null || :; rm -rf "$tmp"' EXIT
 export CLAWD_STATE_DIR=$tmp/state CLAWD_CONFIG_DIR=$tmp/config HOME=$tmp/home
 mkdir -p "$HOME" "$CLAWD_STATE_DIR/sessions"
 
@@ -52,12 +56,13 @@ done
 "$root/bin/clawd-status" sessions | jq -e '(.sessions | length) == 5 and ([.sessions[] | has("state_source")] | any | not)' > /dev/null
 measure "steady state, nothing to correct"
 
-# set-up 2. A shell whose command line carries `eval 'sleep 30'` stands for the Bash tool's shell of an approved prompt.
-bash -c "eval 'sleep 30'; :" &
+# set-up 2. A shell whose command line has the shape of the Bash tool's (`... && eval '<command>' < /dev/null && pwd -P >| ...`)
+# stands for the shell of an approved prompt.
+bash -c "true && eval 'sleep 30' < /dev/null && pwd -P >| /dev/null" &
 bg+=($!)
-sleep 60 &
+sleep 20 &
 bg+=($!)
-sleep 60 &
+sleep 20 &
 bg+=($!)
 sleep 0.2
 write_session 1 waiting none "Wants to run Bash: sleep 30" 20 null "$me" "$my_start"
@@ -69,3 +74,15 @@ touch -d "@$((EPOCHSECONDS - 720))" "$CLAWD_STATE_DIR/sessions/00000000-0000-400
     and ([.sessions[] | select(.session_id | endswith("2")) | .inferred] == ["interrupted"])
     and ([.sessions[] | select(.session_id | endswith("3")) | .stale] == [true])' > /dev/null
 measure "three sessions corrected"
+
+# set-up 3. The sessions of a process whose 63 children are shells running `sleep`.
+rm -f "$CLAWD_STATE_DIR"/sessions/* "$CLAWD_STATE_DIR"/sessions/.*.lock
+rm -rf "$CLAWD_STATE_DIR/approved"
+bash -c 'for ((i = 0; i < 63; i++)); do bash -c "sleep 20; :" & done; wait' > /dev/null 2>&1 &
+many=$!
+sleep 1
+write_session 1 waiting none "Wants to run Bash: make -j8" 20 null "$many" "$(start_of "$many")"
+write_session 2 working bash "Bash · sleep 300" 300 $((EPOCHSECONDS - 300)) "$many" "$(start_of "$many")"
+touch -d "@$((EPOCHSECONDS - 100))" "$CLAWD_STATE_DIR/sessions/00000000-0000-4000-8000-000000000002.json"
+"$root/bin/clawd-status" sessions | jq -e '(.sessions | length) == 2 and ([.sessions[] | has("state_source")] | any | not)' > /dev/null
+measure "63 child shells, none of them the command"
