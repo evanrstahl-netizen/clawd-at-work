@@ -28,6 +28,14 @@ Item {
         property string serviceBusy: ""
         property var profiles: []
         property ListModel sessionModel: ListModel {}
+        // the history: what the popup reads of it (the entries are the document's, by session id)
+        property bool historyOff: false
+        property bool historyFailed: false
+        property double historyNow: 1800000000
+        property string awayText: ""
+        property var entries: ({})
+        property ListModel endedModel: ListModel {}
+        function entryOf(sid) { return entries[sid] || null; }
         function loadProfiles() {}
         function setQuiet(on) {}
         function go(sid) {}
@@ -114,6 +122,11 @@ Item {
         }
 
         function init() {
+            fake.entries = {};
+            fake.awayText = "";
+            fake.historyOff = false;
+            fake.endedModel.clear();
+            popup.recentOpen = false;
             fake.gpuText = "";
             setServices(root.servicesUp);
             fake.confirm = null;
@@ -359,6 +372,151 @@ Item {
             for (let i = 0; i < lines.length; i++) compare(lines[i].height, Theme.sizes.row);
             const names = named("serviceName");
             for (let i = 0; i < names.length; i++) verify(!names[i].truncated, names[i].text);
+        }
+
+        // ---- the history: the timeline of an opened row, the Recently finished line, the note in the header ----
+
+        function entryWith(segments, totals) {
+            return { session_id: "c1", project: "docs-site", account: { label: "Personal", color: "#ffe08a" }, started_at: segments[0].from,
+                     clipped: false, segments: segments, totals: totals };
+        }
+
+        function threeSegments() {
+            const now = fake.historyNow;
+            return tc.entryWith([
+                { state: "working", from: now - 3600, to: now - 1800, detail: "Edit · index.md" },
+                { state: "waiting", from: now - 1800, to: now - 1797, detail: "Wants to run Bash: git push" },
+                { state: "done", from: now - 1797, to: null, detail: "Finished · 30 m 0 s" },
+            ], { working: 1800, waiting: 3, done: 1797 });
+        }
+
+        function openTimeline() {
+            const found = collect(popup, function (it) { return it.objectName === "rowTimeline" && it.visible; });
+            compare(found.length, 1, "open timelines");
+            return found[0];
+        }
+
+        function test_the_timeline_is_inside_its_row_on_whole_pixels_and_above_the_buttons() {
+            fake.entries = { c1: threeSegments() };
+            show(root.popupScene, "c1");
+            wait(50);
+            const timeline = openTimeline();
+            const track = collect(timeline, function (it) { return it.objectName === "timelineTrack"; })[0];
+            const pieces = collect(timeline, function (it) { return it.objectName === "timelineSegment"; });
+            compare(pieces.length, 3);
+            compare(track.height, Theme.sizes.timeline);
+            let x = 0;
+            for (let i = 0; i < pieces.length; i++) {
+                verify(Number.isInteger(pieces[i].x) && Number.isInteger(pieces[i].width), "segment " + i + " is at " + pieces[i].x + " with width " + pieces[i].width);
+                compare(pieces[i].x, x);
+                compare(pieces[i].height, Theme.sizes.timeline);
+                compare(pieces[i].antialiasing, false);
+                x += pieces[i].width;
+            }
+            compare(x, track.width);
+            verify(pieces[1].width >= Theme.sizes.timelineMin, "the three second wait is " + pieces[1].width + " px");
+            // inside the row's padding, at the dot's column
+            const row = timeline.parent;
+            compare(timeline.mapToItem(popup, 0, 0).x, named("rowDot")[0].mapToItem(popup, 0, 0).x);
+            compare(timeline.width, row.width - 2 * Theme.gaps.large);
+            // between the row's header and its buttons, with the gaps of the theme
+            const header = collect(row, function (it) { return it.objectName === "rowHeader"; })[0];
+            const actions = collect(row, function (it) { return it.objectName === "rowActions"; })[0];
+            verify(timeline.y >= header.height, "the timeline starts at " + timeline.y);
+            compare(actions.y - (timeline.y + timeline.height), Theme.gaps.medium);
+            compare(row.height, header.height + Theme.gaps.small + timeline.height + Theme.gaps.medium + actions.height + Theme.gaps.medium);
+            // the caption is one line, the same height whatever it says
+            const caption = collect(timeline, function (it) { return it.objectName === "timelineCaption"; })[0];
+            verify(!caption.truncated, "the line under the strip is cut: " + caption.text);
+        }
+
+        function test_the_opened_row_is_the_same_height_with_a_timeline_without_one_and_with_the_history_off() {
+            show(root.popupScene, "c1");
+            wait(50);
+            const without = popup.implicitHeight;
+            fake.entries = { c1: threeSegments() };
+            wait(50);
+            compare(popup.implicitHeight, without);
+            // off: no strip, no room for it, no Recently finished line
+            fake.historyOff = true;
+            wait(50);
+            compare(popup.implicitHeight, without - (Theme.gaps.small + openTimelineHeight() + Theme.gaps.medium) - (Theme.sizes.control + Theme.gaps.large));
+        }
+
+        function openTimelineHeight() {
+            const all = collect(popup, function (it) { return it.objectName === "rowTimeline"; });
+            return all[0].implicitHeight;
+        }
+
+        function test_a_long_caption_is_cut_not_the_row() {
+            const entry = threeSegments();
+            entry.totals = { working: 90 * 86400 + 3 * 3600, waiting: 5 * 86400 + 7 * 3600, error: 2 * 86400 };
+            fake.entries = { c1: entry };
+            show(root.popupScene, "c1");
+            wait(50);
+            const timeline = openTimeline();
+            const caption = collect(timeline, function (it) { return it.objectName === "timelineCaption"; })[0];
+            verify(caption.width <= timeline.width);
+            verify(!caption.truncated, "a caption of this length fits: " + caption.text);
+        }
+
+        function test_the_recently_finished_line_is_always_the_same_height_and_has_its_place_in_the_column() {
+            show(root.popupScene);
+            const toggle = one("recentToggle");
+            compare(toggle.height, Theme.sizes.control);
+            const y = one("services").mapToItem(popup, 0, 0).y;
+            const height = popup.implicitHeight;
+            const rows = [];
+            for (let i = 0; i < 5; i++) {
+                rows.push({ key: "e" + i, project: "project-" + i, acctLabel: "Work", acctColor: "#5aa9e6", stateText: "Finished", stateColor: Theme.colors.done,
+                            endedText: "ended " + (i + 1) + " h ago", totalText: "25 m in all", tip: "" });
+            }
+            for (let i = 0; i < rows.length; i++) fake.endedModel.append(rows[i]);
+            wait(50);
+            compare(one("recentSummary").text, "5 sessions ended in the last 24 h");
+            compare(toggle.height, Theme.sizes.control);
+            compare(one("services").mapToItem(popup, 0, 0).y, y);
+            compare(popup.implicitHeight, height);
+            // the line is under the session list and above the services' divider
+            const list = collect(popup, function (it) { return it.objectName === "recent"; })[0];
+            verify(list.mapToItem(popup, 0, 0).y > one("headerSummary").mapToItem(popup, 0, 0).y);
+            verify(list.mapToItem(popup, 0, 0).y + list.height <= y);
+            // open: four rows, in the columns of the session list, and the line still the same height
+            popup.recentOpen = true;
+            wait(80);
+            compare(toggle.height, Theme.sizes.control);
+            const dots = named("recentDot");
+            verify(dots.length >= 4, "rows: " + dots.length);
+            const col = named("rowDot")[0].mapToItem(popup, 0, 0).x;
+            for (let i = 0; i < dots.length; i++) compare(dots[i].mapToItem(popup, 0, 0).x, col, "row " + i);
+            const names = named("recentProject");
+            for (let i = 0; i < names.length; i++) {
+                compare(names[i].mapToItem(popup, 0, 0).x, named("rowProject")[0].mapToItem(popup, 0, 0).x);
+                verify(!names[i].truncated, names[i].text);
+            }
+            const ends = named("recentEnded");
+            for (let i = 0; i < ends.length; i++) verify(!ends[i].truncated, ends[i].text);
+            const totals = named("recentTotal");
+            for (let i = 0; i < totals.length; i++) verify(!totals[i].truncated, totals[i].text);
+            // all rows inside the list
+            const rect = one("recentList");
+            verify(rect.height <= 4 * Theme.sizes.recentRow + 3 * Theme.gaps.small + 0.5);
+        }
+
+        function test_the_away_note_is_never_cut() {
+            fake.gpuText = "412 W · 18.2 GB · 64 °C";
+            fake.awayText = "2 need you · 2 errors · 3 finished · 4 ended since you last looked";
+            show(root.worstSummary);
+            const summary = one("headerSummary");
+            compare(summary.text, fake.awayText);
+            verify(!summary.truncated, "the note is cut: '" + summary.text + "'");
+            const gpu = one("gpuRow").mapToItem(popup, 0, 0);
+            verify(gpu.x >= summary.mapToItem(popup, 0, 0).x + summary.implicitWidth + 12, "the GPU line is at " + gpu.x);
+            // the header keeps its height when the note comes and goes
+            const before = popup.implicitHeight;
+            fake.awayText = "";
+            wait(30);
+            compare(popup.implicitHeight, before);
         }
 
         // ---- pixel art stays on whole pixels ----

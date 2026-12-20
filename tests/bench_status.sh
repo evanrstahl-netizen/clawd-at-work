@@ -1,5 +1,6 @@
 #!/bin/bash
-# Median wall time of `clawd-status sessions` over 30 runs, in ms, in four set-ups. Both use throwaway state and config
+# Median wall time of `clawd-status sessions` over 30 runs, in ms, in four set-ups, and of `clawd-status history` (the widget
+# runs that one when the popup opens and every 15 s after, never in the steady state). All use throwaway state and config
 # folders; the real ones are never touched.
 #   1. 5 live session files, nothing to correct (the steady state). The sessions belong to this script's own process, so
 #      none of them is pruned.
@@ -42,15 +43,16 @@ me=$$
 my_start=$(start_of "$me")
 
 measure() {
-    local runs=30 times=() i s e median_us
+    local runs=30 times=() i s e median_us label=$1
+    shift
     for ((i = 0; i < runs; i++)); do
         s=${EPOCHREALTIME/./}
-        "$root/bin/clawd-status" sessions > /dev/null
+        "$root/bin/clawd-status" "${@:-sessions}" > /dev/null
         e=${EPOCHREALTIME/./}
         times+=($((e - s)))
     done
     median_us=$(printf '%s\n' "${times[@]}" | sort -n | sed -n "$((runs / 2 + 1))p")
-    printf '%s: median of %d runs: %d.%03d ms\n' "$1" "$runs" $((median_us / 1000)) $((median_us % 1000))
+    printf '%s: median of %d runs: %d.%03d ms\n' "$label" "$runs" $((median_us / 1000)) $((median_us % 1000))
 }
 
 # write_session <n> <state> <activity> <detail> <since age> <turn age or null> <pid> <pid_start>
@@ -68,6 +70,22 @@ for state in waiting error working done ready; do
 done
 "$root/bin/clawd-status" sessions | jq -e '(.sessions | length) == 5 and ([.sessions[] | has("state_source")] | any | not)' > /dev/null
 measure "steady state, nothing to correct"
+
+# history: 10 files of 200 lines (the last 5 of them end), one change of state every 20 s
+mkdir -p "$CLAWD_STATE_DIR/history"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    sid=00000000-0000-4000-8000-0000000000$(printf %02d $i)
+    states=(working waiting working done)
+    for ((n = 0; n < 200; n++)); do
+        printf '{"t":%d,"state":"%s","activity":"none","detail":"Edit · sampler.py","project":"work","account":{"label":"Work","color":"#5aa9e6"},"prev_detail":"Read · notes.md"}\n' \
+            $((EPOCHSECONDS - 4000 + 20 * n)) "${states[n % 4]}"
+    done > "$CLAWD_STATE_DIR/history/$sid.jsonl"
+    ((i <= 5)) || printf '{"t":%d,"state":"ended","activity":"none","detail":"Session ended","project":"work","account":{"label":"Work","color":"#5aa9e6"}}\n' \
+        $((EPOCHSECONDS - 30)) >> "$CLAWD_STATE_DIR/history/$sid.jsonl"
+done
+"$root/bin/clawd-status" history | jq -e '(.live | length) == 5 and (.ended | length) == 5' > /dev/null
+
+measure "history, 10 files of 200 lines" history
 
 # set-up 2. A shell whose command line has the shape of the Bash tool's (`... && eval '<command>' < /dev/null && pwd -P >| ...`)
 # stands for the shell of an approved prompt.

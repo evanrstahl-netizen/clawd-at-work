@@ -9,6 +9,15 @@
 # common path the only subprocesses are flock, one jq call and mv (cat joins in for payloads over
 # 16 KB, mkdir only on the first run, rm only for SessionEnd).
 #
+# History: on each change of state (and for SessionStart of a new session and SessionEnd) the same jq call also emits
+# one compact JSON line, which the shell appends (a builtin redirect, under the session's lock) to
+# $CLAWD_STATE_DIR/history/<session_id>.jsonl: {t, state, activity, detail, project, account[, prev_detail]}. The fields are
+# the session file's own kinds: the project is the last part of the folder, never the path (folded to one line and cut to 80
+# characters like the detail); but the file keeps past details too, up to 500 changes for a session's life. `prev_detail` is the
+# detail the previous state ended with ("Edit · sampler.py" for a `working` that ends in `done`). SessionEnd appends
+# {state: "ended", ...} before it deletes the session file. The file is never trimmed here (clawd-status history
+# does that), and a file named $CLAWD_STATE_DIR/no-history turns the recording off.
+#
 # Notifications: a session in a Konsole tab that starts waiting, hits an error or finishes a turn of
 # 60 s or more gets a desktop notification, at most one per session per 10 s (the last send's epoch is
 # in $CLAWD_STATE_DIR/notified/<session_id>). notify-send runs detached (setsid, in the background, under
@@ -87,6 +96,8 @@ fi
 
 dir=$state_dir/sessions
 file=$dir/$sid.json
+hist=true   # recording on: the file $state_dir/no-history turns it off
+[[ -e $state_dir/no-history ]] && hist=false
 
 # Claude Code does not wait for one hook before starting the next, and every run reads the file, builds
 # the next one from it and renames it into place. Two overlapping runs would both start from the old file
@@ -189,7 +200,16 @@ if type != "object" or .session_id != $sid then empty else
      and ($pwa == "" or ($pp | map(.id) | index($pwa) != null))) as $other
   # the asker, a subagent, has stopped
   | ($ev == "SubagentStop" and $ps == "waiting" and $pwa != null and $pwa != "" and $pwa == $aid) as $askerstop
-  | if $ev == "SessionEnd" then "delete" else
+  | if $ev == "SessionEnd" then
+      "delete",
+      # the end of a session that has a file: its last word in the history (nothing for one this hook never saw)
+      ( if $hist and $ps != null then
+          (($in.cwd | str) // ($p.cwd | str) // "") as $cwd
+          | ({t: $now, state: "ended", activity: "none", detail: "Session ended", project: (project($cwd) | oneline | cut), account: account}
+             + (if $pd != null then {prev_detail: ($pd | oneline | cut)} else {} end))
+          | tojson
+        else "" end )
+  else
     (
       if $ev == "SessionStart" then
         # auto-compaction fires SessionStart (source "compact") in the middle of a turn: keep it all
@@ -286,9 +306,15 @@ if type != "object" or .session_id != $sid then empty else
         konsole: (if host == "konsole" then {service: $kservice, window: $kwindow, session: $ksession} else null end),
         account: account
       } as $new
-    # Output: the new file as one line, then (only when a notification is due) its title and its body, each
-    # on a line of its own; oneline has folded every line break out of them.
+    # Output: the new file as one line, then the history line (a blank line when this event changes no state), then
+    # (only when a notification is due) its title and its body, each on a line of its own; oneline has folded every line
+    # break out of them.
     | ($new | tojson),
+      ( if $hist and $new.state != $ps then
+          ($new | {t: $now, state, activity, detail, project: (.project | oneline | cut), account}
+           + (if $pd != null then {prev_detail: ($pd | oneline | cut)} else {} end))
+          | tojson
+        else "" end ),
       ( ($new.project | oneline | cut | if . == "" then "Claude Code" else . end) as $name
         | if $new.host != "konsole" then empty
           elif $d.state == "waiting" then ($name + " needs you"), $new.detail
@@ -303,25 +329,40 @@ JQ
 
 # a pipe, not a here-string: bash backs a big here-string with a file in $TMPDIR
 out=$(printf '%s\n' "$payload" | jq -r \
-    --arg sid "$sid" --argjson now "$now" --argjson ttl "$ttl" --argjson pid "$pid" --arg pid_start "$pid_start" \
+    --arg sid "$sid" --argjson now "$now" --argjson ttl "$ttl" --argjson pid "$pid" --arg pid_start "$pid_start" --argjson hist "$hist" \
     --arg home "$HOME" --arg cfg "$CLAUDE_CONFIG_DIR" \
     --arg term "$TERM_PROGRAM" --arg entrypoint "$CLAUDE_CODE_ENTRYPOINT" \
     --arg kservice "$KONSOLE_DBUS_SERVICE" --arg kwindow "$KONSOLE_DBUS_WINDOW" --arg ksession "$KONSOLE_DBUS_SESSION" \
     --rawfile prev "$prev" --rawfile accounts "$accounts" \
     "$program") || exit 0
 
-case $out in
+nl=$'\n'
+first=${out%%"$nl"*}   # the file's line, or `delete`
+rest=
+[[ $out == *"$nl"* ]] && rest=${out#*"$nl"}
+line=${rest%%"$nl"*}   # the history line, or nothing
+rest=${rest#"$line"}
+rest=${rest#"$nl"}     # what is left: the notification's title and body, or nothing
+
+# The history line goes on the end of the session's history file: a redirect of the shell itself, under the lock held
+# since before the read. When the history folder cannot be made the line is lost and nothing else is.
+record_history() {
+    [[ -n $line ]] || return 0
+    [[ -d $state_dir/history ]] || mkdir -p "$state_dir/history" || return 0
+    printf '%s\n' "$line" >> "$state_dir/history/$sid.jsonl"
+}
+
+case $first in
     '') exit 0 ;;
-    delete) rm -f "$file" "$dir/.$sid.lock" "$state_dir/notified/$sid"; exit 0 ;;
+    delete) record_history; rm -f "$file" "$dir/.$sid.lock" "$state_dir/notified/$sid"; exit 0 ;;
 esac
 
-nl=$'\n'
 tmp=$dir/.$sid.$$.tmp
-{ printf '%s\n' "${out%%"$nl"*}" > "$tmp" && mv -f "$tmp" "$file"; } || rm -f "$tmp"
+{ printf '%s\n' "$first" > "$tmp" && mv -f "$tmp" "$file"; } || rm -f "$tmp"
+record_history
 
-# --- the notification, when the jq call asked for one (title and body follow the file's line) ---
-[[ $out == *"$nl"* ]] || exit 0
-rest=${out#*"$nl"}
+# --- the notification, when the jq call asked for one (title and body follow the history line) ---
+[[ -n $rest ]] || exit 0
 title=${rest%%"$nl"*}
 body=${rest#*"$nl"}
 

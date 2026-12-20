@@ -18,7 +18,10 @@ and the Clawd character belong to Anthropic. The code is under the MIT licence (
 - **An office popup:** each session is a Clawd with a scarf in its account's colour. It walks to a place that fits what
   the session is doing: whiteboard, bookshelf, desks, terminal, window, meeting room, door, coffee machine or couch.
 - **A session list** under the office, with the state, a detail line and the age of each session. Open a row and press
-  Go to session to jump to its terminal tab, or click the Clawd in the office.
+  Go to session to jump to its terminal tab, or click the Clawd in the office. An opened row also shows the session's
+  timeline: how long it worked, waited and sat finished.
+- **A short history:** a "Recently finished" line under the list for the sessions that ended in the last 24 hours, and a
+  note in the header, when you open the popup after being away, of what changed meanwhile. See "History".
 - **Desktop notifications** when a session needs you, hits an error, or finishes a long turn.
 - **A Services section** with a row for each background program you list in a small config file (a render server, a model
   server, a docs preview, ...), with Open, Start and Stop buttons. Stop asks first when it could cost you work. With no
@@ -196,7 +199,8 @@ Code's hook reported:
 - `no activity for 12 m`: the session says it is working but has sent no event for that long, and nothing of this turn runs.
   Its state is not changed, because Claude can write silently for minutes.
 
-For the first two, the age in the row counts from when the evidence began (the first sight of the command, or the last
+The timeline of an opened row records what the hook reported, so it can still show the prompt as waiting while the row says the
+command runs. For the first two notes, the age in the row counts from when the evidence began (the first sight of the command, or the last
 event before the silence), not from the hook's last change of state. How these are worked out, and what they cannot see,
 is in [docs/INTERNALS.md](docs/INTERNALS.md#what-the-process-tree-adds).
 
@@ -223,6 +227,48 @@ A session gets at most one notification per 10 seconds. The notification has a "
 is given 10 minutes to be answered before it is stopped. For a session that needs you or hit an error, the text is the
 detail line the list shows, so a notification can show the command a session wants to run. The finished notification says
 how long the turn took. Sessions in VS Code or the Claude app send none.
+
+### History
+
+![The session list with the first row opened, showing its timeline, and under the list the Recently finished list opened](docs/images/history.png)
+
+The hook also keeps a small history of every session, so that the popup can tell what happened and not only what is
+happening. There are three places to see it:
+
+- **A timeline in the opened row.** A thin strip of coloured segments, one for each stretch the session spent in one state,
+  as wide as the stretch lasted: blue for working, orange for waiting for you, green for finished, red for an error, grey for
+  ready. A short wait is never narrower than 3 pixels, so it is still there. Under it one line says how long the session
+  worked and waited and, when it is finished, how long ago: `Working 46 m · waiting 3 m`. Point at a segment to see what it
+  was: `Working 14:02–14:14 · Edit · index.md`. The strip covers the session's life, or the last 24 hours (`last 24 h` is
+  then written at its right) for a session that is older.
+- **Recently finished,** a line under the session list: `5 sessions ended in the last 24 h`. Click it to open one row for each
+  session: project, account in its colour, how it ended (`Finished`, `Error`, or `Closed while working` for a session whose
+  window was closed in the middle of something), when, and how long it lasted. It shows four rows and scrolls beyond that.
+  Closed, it is one line of a fixed height, so the Services section under it does not move when a session ends. It is
+  closed each time the popup is.
+- **While you were away.** When you open the popup after it has been closed for more than 10 minutes, the second line of the
+  header says for 15 seconds what changed meanwhile: `1 needs you · 2 finished · 1 ended since you last looked`. It counts
+  sessions, not events: a session that finished three turns is one finished. Sessions that were already waiting when you
+  left are not counted again. The time you last closed the popup is kept in the widget's memory, not in a file, so there is
+  no note on the first opening after plasmashell starts.
+
+The history is read when the popup opens and every 15 seconds while it is open, never while it is closed, and in Quiet mode
+only when the popup opens. The ordinary session poll, once a second, does not read it; the one exception is that when it drops
+a session whose process has gone, it writes that session's end into its history.
+
+**What is stored.** Each session has one file, `~/.local/state/clawd-panel/history/<session_id>.jsonl` (mode 0600, in a
+folder of mode 0700), with one line for each change of state, and one when a session starts or ends: the time, the state, the
+activity, the detail line, the project (the last part of the folder, never the whole path) and the account label and colour.
+These are the same kinds of fields the session file holds, but the session file only holds the present and the history keeps the
+past details too: up to 500 changes for as long as the session lives, and for 24 hours after it ended. A session keeps its last
+500 lines, and the files of sessions that ended more than 24 hours ago are deleted the next time the popup is opened. Nothing
+leaves your computer.
+
+**To turn it off,** create an empty file: `touch ~/.local/state/clawd-panel/no-history`. The hook then appends nothing, the
+popup shows no timeline and no Recently finished line. `rm` the file to turn it on again. Switching it off does not make what was
+recorded permanent: the popup still deletes the files that are past their 24 hours whenever it opens, it just adds nothing. To
+delete everything at once: `rm -r ~/.local/state/clawd-panel/history`. The format, the command that
+reads it and the details of the clean-up are in [docs/INTERNALS.md](docs/INTERNALS.md#history).
 
 ### Two accounts
 
@@ -382,7 +428,8 @@ file. While the file exists:
 
 - nothing animates (the panel icon, the office, the sprites);
 - the GPU line is hidden and the widget stops asking for the GPU;
-- the Services section is polled every 60 seconds instead of every 5 (popup open) or 30 (popup closed).
+- the Services section is polled every 60 seconds instead of every 5 (popup open) or 30 (popup closed);
+- the history is read when the popup opens and not again until it is next opened (otherwise: every 15 seconds while open).
 
 Sessions are polled as before. Nothing turns Quiet mode on by itself. From a shell, `touch ~/.local/state/clawd-panel/quiet`
 and `rm ~/.local/state/clawd-panel/quiet` do the same.
@@ -474,7 +521,15 @@ open writes its file again at its next event.
   their own. This was checked with a stand-in program, not with a real Konsole, Code or Dolphin; see
   [docs/VERIFY.md](docs/VERIFY.md).
 - **plasmashell caches the widget's QML.** After an upgrade, restart plasmashell or log out and in.
-- **A session turns `idle` 10 minutes after it became `done`.** The hook does not know that; only `clawd-status` does.
+- **A session turns `idle` 10 minutes after it became `done`.** The hook does not know that; only `clawd-status` does. The
+  history knows only `done`, so a timeline never shows `idle`.
+- **The history records changes of state, not every tool call.** A stretch of work is named after the last tool it used
+  (the line the hook wrote when the stretch ended), not after all of them. Sessions that were open when you installed this
+  version start their history at their next change of state.
+- **A session closed without a SessionEnd** (a terminal that was killed) is marked as ended the next time `clawd-status
+  sessions` finds its process gone, a second or two later while the widget runs; with plasmashell stopped that can be much
+  later, and the end time is then when it was noticed.
+- **"While you were away" is kept in the widget's memory:** after plasmashell restarts there is no note on the first opening.
 - **Moving this folder orphans the hooks.** See "If you move the folder".
 
 ## How it works
@@ -485,12 +540,17 @@ Claude Code hook event -> bin/clawd-hook -> ~/.local/state/clawd-panel/sessions/
 widget (every 1 s open, 2 s closed) -> bin/clawd-status sessions -> one JSON line
 
 widget (every 5 s open, 30 s closed, 60 s quiet) -> bin/clawd-status services [--gpu] -> one JSON line
+
+bin/clawd-hook -> ~/.local/state/clawd-panel/history/<session_id>.jsonl (a line for each change of state)
+                                                     |
+widget (on opening, then every 15 s while open) -> bin/clawd-status history -> one JSON line
 ```
 
 Claude Code runs `bin/clawd-hook` on each event and hands it the event on stdin. The hook writes one small JSON file per
 session: the state, one line of detail, the account, the process id, and where the session runs (which Konsole tab, or
 VS Code, or the Claude app). It always exits 0 and prints nothing, because the output of some hook events goes back into
-the session, and it takes about 10 ms. `SessionEnd` deletes the file.
+the session, and it takes about 10 ms. `SessionEnd` deletes the file, after the hook has noted the end in the session's
+history.
 
 The widget never reads those files itself. It runs `bin/clawd-status sessions`, which sorts the sessions by urgency, works
 out each station and age, drops the sessions whose process has gone, and corrects the two things the hook cannot see (a
@@ -499,7 +559,8 @@ session files. The buttons run `bin/clawd-go`,
 `bin/clawd-service`, `bin/clawd-new-session` and `bin/clawd-launch`. The widget's logic that does not draw anything is
 plain JavaScript in `package/contents/code/`, so it can be tested with `node`.
 
-The session files hold the text of your tool commands (cut to 80 characters). They are in a folder only you can read.
+The session files, and the history files beside them, hold the text of your tool commands (cut to 80 characters). They are
+in folders only you can read.
 [docs/INTERNALS.md](docs/INTERNALS.md) has the full list of fields, every event, and the rules for subagents and open
 prompts.
 
@@ -514,11 +575,11 @@ tests/bench_status.sh
 
 The Python tests need `jq`. They run on temporary folders and never touch your home folder. The scripts in `bin/` are
 tested with fake `systemctl`, `qdbus6`, `konsole`, `systemd-run` and the like in `tests/fakebin*`. `node --test`
-runs the pure logic of the widget (`tests/*.test.mjs`: sprites, office, formats, services, theme). The QML itself is run by
+runs the pure logic of the widget (`tests/*.test.mjs`: sprites, office, formats, services, history, theme). The QML itself is run by
 `python3 -m unittest tests.test_widget_qml`, which is part of the first command: it copies the widget to a temporary
 folder, points it at the fake scripts in `tests/fakebin_widget`, and runs `tests/qml/tst_*.qml` under `qmltestrunner` on
 the offscreen platform. It is skipped when `qmltestrunner` or the plasma5support QML module is not installed. The two
-`bench_*.sh` scripts print a median time (the hook's limit is 20 ms).
+`bench_*.sh` scripts print median times (the hook's limit is 20 ms, with and without a history line).
 
 ### The pictures
 
@@ -532,21 +593,21 @@ python3 tools/make_screenshots.py
 It stages a copy of the widget with fake scripts that print canned JSON, renders it with Qt's `qml` on the offscreen
 platform (no desktop session needed) and saves what the widget draws with `Item.grabToImage`. ffmpeg and ImageMagick crop,
 enlarge (nearest neighbour only), label and assemble the results. It needs Qt 6's `qml` and the plasma5support QML module,
-`ffmpeg` and `magick`. Pass a scene name (`popup`, `header`, `office`, `stations`, `sky`, `panel`, `poses`) to make only
+`ffmpeg` and `magick`. Pass a scene name (`popup`, `history`, `header`, `office`, `stations`, `sky`, `panel`, `poses`) to make only
 its pictures, and set `CLAWD_SHOT_OUT=<folder>` to write them somewhere other than `docs/images/`.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `bin/clawd-hook` | the hook: events to session files, notifications |
-| `bin/clawd-status` | the JSON the widget polls: `sessions`, `services [--gpu]` |
+| `bin/clawd-hook` | the hook: events to session files and their history, notifications |
+| `bin/clawd-status` | the JSON the widget polls: `sessions`, `services [--gpu]`, and (on opening) `history` |
 | `bin/clawd-go` | raises a session's window |
 | `bin/clawd-service` | the Services buttons: open, start, stop a service of `services.json` by its id |
 | `bin/clawd-new-session` | the New session menu: `list` the `Claude · …` Konsole profiles, `open <name>` in a new Konsole window (or tab) |
 | `bin/clawd-launch` | starts a program detached in its own systemd scope, outside plasmashell's cgroup: Konsole, Code, Dolphin |
-| `package/contents/ui/` | the widget's QML: `main.qml` (panel icon and popup), `Backend.qml` (polling and commands), `Popup.qml`, `Office.qml`, `SessionRow.qml`, `Services.qml`, `ConfirmBar.qml`, `NewSessionMenu.qml`, `CompactClawd.qml`, `ClawdSprite.qml`, `ActionButton.qml` |
-| `package/contents/code/` | the widget's logic, testable with `node`: `office.mjs`, `sprite.mjs`, `format.mjs`, `services.mjs`, `theme.mjs` (the colours, type sizes and control sizes every QML file shares), `skyparts.js`; `paths.js` is written by `install.sh` |
+| `package/contents/ui/` | the widget's QML: `main.qml` (panel icon and popup), `Backend.qml` (polling and commands), `Popup.qml`, `Office.qml`, `SessionRow.qml`, `Timeline.qml`, `Recent.qml`, `Services.qml`, `ConfirmBar.qml`, `NewSessionMenu.qml`, `CompactClawd.qml`, `ClawdSprite.qml`, `ActionButton.qml` |
+| `package/contents/code/` | the widget's logic, testable with `node`: `office.mjs`, `sprite.mjs`, `format.mjs`, `services.mjs`, `history.mjs`, `theme.mjs` (the colours, type sizes and control sizes every QML file shares), `skyparts.js`; `paths.js` is written by `install.sh` |
 | `package/contents/images/` | `clawd.svg` and `office.svg` |
 | `kwin/` | the KWin script `clawd-go` loads to raise a window |
 | `tools/settings_merge.py` | adds and removes the hook in a `settings.json` |

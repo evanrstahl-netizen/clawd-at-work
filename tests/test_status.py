@@ -5,6 +5,7 @@ touched. The service probes (systemctl, nvidia-smi) are the stand-ins in tests/f
 commands of the services are small scripts the tests write,
 found first on PATH; the real ones are never run.
 """
+import fcntl
 import json
 import os
 import shutil
@@ -25,7 +26,7 @@ EXAMPLE = json.loads((ROOT / "config" / "services.example.json").read_text())
 SID = "11111111-2222-4333-8444-555555555555"
 T0 = 1_000_000
 
-EMPTY = {"sessions": [], "quiet": False, "most_urgent": None, "waiting": 0}
+EMPTY = {"sessions": [], "quiet": False, "history": True, "most_urgent": None, "waiting": 0}
 SESSION_KEYS = {
     "session_id", "cwd", "project", "state", "activity", "detail", "since", "turn_started",
     "subagents", "pid", "pid_start", "host", "konsole", "account",
@@ -138,7 +139,7 @@ class SessionDocument(StatusCase):
         self.assertEqual(self.doc("sessions"), EMPTY)  # no sessions folder yet
         self.sessions.mkdir()
         self.assertEqual(self.doc("sessions"), EMPTY)
-        self.assertEqual(list(self.doc("sessions")), ["sessions", "quiet", "most_urgent", "waiting"])
+        self.assertEqual(list(self.doc("sessions")), ["sessions", "quiet", "history", "most_urgent", "waiting"])
 
     def test_a_session_keeps_the_file_and_gains_the_derived_keys(self):
         written = self.write_session(
@@ -243,6 +244,18 @@ class SessionDocument(StatusCase):
         self.assertIs(self.doc("sessions")["quiet"], True)
         (self.state / "quiet").unlink()
         self.assertIs(self.doc("sessions")["quiet"], False)
+
+    def test_history_follows_the_no_history_file(self):
+        # whether the history is on is told here too, so the widget knows before it ever asks for a history (it keeps room for
+        # the timeline and the Recently finished line only when it is on)
+        self.assertIs(self.doc("sessions")["history"], True)
+        (self.state / "no-history").write_text("")
+        self.assertIs(self.doc("sessions")["history"], False)
+        self.write_session()
+        self.assertIs(self.doc("sessions")["history"], False)
+        self.assertIs(self.doc("sessions", path=self.bare_path(["jq"]))["history"], False)   # a builtin test, nothing started
+        (self.state / "no-history").unlink()
+        self.assertIs(self.doc("sessions")["history"], True)
 
     def test_age_is_never_negative(self):
         self.write_session(since=T0 + 50)
@@ -1640,6 +1653,68 @@ class Overlay(StatusCase):
                 done = self.run_status("sessions", now=None, CLAWD_NOW=clock)
                 self.assertEqual((done.returncode, done.stderr), (0, b""))
                 self.assertEqual(json.loads(done.stdout)["sessions"][0]["state"], "done")
+
+    # --- with the history of the session (a dead session's end marker, the `history` key) ---
+
+    def exited_pid(self):
+        child = subprocess.Popen(["true"])
+        child.wait()
+        return child.pid
+
+    def history_file(self, sid_=SID):
+        return self.state / "history" / f"{sid_}.jsonl"
+
+    def write_hold(self, sid_=SID):
+        (self.state / "approved").mkdir(exist_ok=True)
+        (self.state / "approved" / sid_).write_text(self.remembered(first=T0 - 3, seen=T0 - 3))
+
+    def test_a_corrected_answer_has_the_same_keys_as_an_uncorrected_one(self):
+        self.put(sid(2), state="working", activity="read", detail="Read · a.py", since=T0 - 5, mtime=T0 - 2)
+        plain = self.status()
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        corrected = self.status()
+        self.assertEqual(corrected["sessions"][1]["inferred"], "approved")
+        self.assertEqual(list(corrected), list(plain))
+        self.assertEqual(list(corrected), ["sessions", "quiet", "history", "most_urgent", "waiting"])
+        self.assertIs(corrected["history"], True)
+        (self.state / "no-history").write_text("")
+        self.forget()
+        (self.state / "quiet").write_text("")
+        again = self.status()
+        self.assertEqual(again["sessions"][1]["inferred"], "approved")
+        self.assertEqual((again["history"], again["quiet"]), (False, True))
+
+    def test_the_hold_goes_with_a_session_that_died_and_the_history_gets_its_end(self):
+        self.write_session(state="waiting", pid=self.exited_pid(), pid_start="1", detail=shown("make"), since=T0 - 100)
+        self.write_hold()
+        self.history_file().parent.mkdir()
+        self.history_file().write_text(json.dumps({"t": T0 - 100, "state": "waiting", "activity": "none", "detail": "Wants to run Bash: make",
+                                                   "project": "work", "account": {"label": "Other", "color": "#c8ced4"}}) + "\n")
+        self.assertEqual(self.doc("sessions"), EMPTY)
+        self.assertFalse((self.state / "approved" / SID).exists())
+        self.assertFalse((self.sessions / f"{SID}.json").exists())
+        self.assertEqual([json.loads(l)["state"] for l in self.history_file().read_text().splitlines()], ["waiting", "ended"])
+
+    def test_the_hold_of_a_session_that_was_resumed_meanwhile_is_kept(self):
+        # `sessions` finds the process dead and waits for the session's lock; before it gets it the session id starts again in a live
+        # process (a resume): its files are not deleted, and neither is what the overlay remembers of it
+        self.write_session(state="waiting", pid=self.exited_pid(), pid_start="1", detail=shown("make"), since=T0 - 100)
+        self.write_hold()
+        self.history_file().parent.mkdir()
+        self.history_file().write_text(json.dumps({"t": T0 - 100, "state": "waiting", "activity": "none", "detail": "Wants to run Bash: make",
+                                                   "project": "work", "account": {"label": "Other", "color": "#c8ced4"}}) + "\n")
+        lock = self.sessions / f".{SID}.lock"
+        with open(lock, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            proc = subprocess.Popen([str(STATUS), "sessions"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env(T0))
+            time.sleep(0.6)       # it has found the process dead and waits for the lock
+            self.write_session(SID, state="ready", detail="New session", since=T0)     # this process: alive
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual((proc.returncode, err), (0, b""))
+        self.assertTrue((self.state / "approved" / SID).exists())
+        self.assertTrue((self.sessions / f"{SID}.json").exists())
+        self.assertEqual([json.loads(l)["state"] for l in self.history_file().read_text().splitlines()], ["waiting"])   # no end
 
     # --- what it costs ---
 

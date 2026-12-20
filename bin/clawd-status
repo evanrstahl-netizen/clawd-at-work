@@ -3,11 +3,13 @@
 #
 #   clawd-status sessions         every live Claude Code session, most urgent first
 #   clawd-status services [--gpu] the services of services.json and (with --gpu) the GPU
+#   clawd-status history [--since <epoch>] [<session_id>]
+#                                 the timelines of the live sessions and the sessions that ended in the last 24 h
 #
 # sessions: reads $CLAWD_STATE_DIR/sessions/*.json (default state dir: ~/.local/state/clawd-panel), which
 # clawd-hook writes, and prints
-#   {"sessions": [<the file, with state, station, rank and age_s>], "quiet": bool, "most_urgent": state|null,
-#    "waiting": int}
+#   {"sessions": [<the file, with state, station, rank and age_s>], "quiet": bool, "history": bool,
+#    "most_urgent": state|null, "waiting": int}
 # sorted by rank (waiting 5, error 4, working 3, done 2, ready 1, idle 0), then by `since` (the session that has been
 # in its state longest first), then by id. A `done` session whose `since` is 600 s or more old is shown as `idle`.
 # `station` is where the office puts the session's Clawd: a working session's activity (think|read|write|bash|web;
@@ -17,7 +19,38 @@
 # more than 60 s old. A file that is not a session document (half written, wrong shape) is skipped and left alone.
 # It runs every second, so in the steady state it starts jq and nothing else (stat and rm only when something is
 # pruned): the files are read with builtins and the process check reads /proc with a builtin too.
-# `quiet` is whether $CLAWD_STATE_DIR/quiet exists.
+# `quiet` is whether $CLAWD_STATE_DIR/quiet exists; `history` is false while $CLAWD_STATE_DIR/no-history exists (the widget
+# keeps room for the history only while it is true, so it knows before it has ever asked for one).
+# A pruned session that has a history file (see below) and no `ended` line at its end gets one, with "lost": true: the hook
+# would have written it at SessionEnd, so a session that died without one shows as ended, not as running for ever. That costs
+# one more jq call, only when such a session is pruned. That is the one time `sessions` touches a history file: it reads the
+# whole file (a builtin, a few hundred lines at most) to see whether its last line is already an end, takes the session's lock,
+# looks again at that and at the session file (one whose pid and pid_start are no longer the dead process's has been resumed:
+# it gets no end, and its files are kept) and appends the end; it reads no history otherwise.
+#
+# history: {"enabled": bool, "now": int, "since": int,
+#           "live": [{session_id, project, account: {label, color}, started_at, clipped, segments: [...], totals: {...}}],
+#           "ended": [{session_id, project, account, final_state, detail, ended_at, started_at, duration_s, working_s, waiting_s,
+#                      lost}],
+#           "ended_count": int}
+# read from $CLAWD_STATE_DIR/history/<session_id>.jsonl, which clawd-hook appends to on every change of state (see there). The
+# widget calls it when the popup opens and every 15 s after, never while the popup is closed. A session is live when its session file exists and its history has no `ended` line at its end. Of its newest life
+# (the lines since the last `ended` line) `segments` are the consecutive states {state, from, to, detail} from `since` (default
+# 24 h ago) on, `to` null for the one that goes on; at most $CLAWD_HISTORY_MAX_SEGMENTS (default 48, at least 2) of them: the
+# oldest ones become one {state: "mixed", from, to, detail: "<n> earlier changes", n}. A `working` segment's detail is the last
+# thing it did, any other one's is the detail it began with. `totals` are the seconds spent in each state over the same window
+# (counted before the merge), `clipped` whether the life began before `since`. `ended` is the sessions whose newest life ended
+# at or after `since`, newest first, at most 50 (`ended_count` says how many there are); `final_state` is the state before the
+# end. `lost` is true for an end that the hook never wrote. With <session_id> only that session is looked at, and nothing is
+# written. A file named $CLAWD_STATE_DIR/no-history turns it off: {"enabled": false, ...} with nothing in it. It stops the
+# recording and the showing, not the expiry: a full look still does the deleting and cutting below (never a line added).
+# Two `ended` lines in a row are read as one end, and a time after `now` is read as `now`.
+# Housekeeping, in a full look: the history of a session that ended more than $CLAWD_HISTORY_TTL (default 86400) s ago is
+# deleted; so is one that has no session, no end and nothing newer than that; one that has no session file and no end is
+# given its end now ("lost"); a file of more than $CLAWD_HISTORY_MAX_LINES (default 500) lines is cut to its last ones (under
+# the session's lock, which the hook holds while it appends; a trim that cannot get it waits 2 s and gives up until next
+# time); an empty file that no session owns goes, and so does a `.<session id>.<pid>.tmp` left by an interrupted trim once it
+# is more than a minute old. Lines that do not parse, or have no usable time and state, are skipped. It always exits 0 and prints one line.
 #
 # The overlay: the hook only sees events, and two things fire none, so the state it wrote can be wrong. This script
 # checks the session's Claude Code process (the children of its pid, and when the hook last wrote the file) and reports
@@ -69,14 +102,15 @@
 # gpu          one nvidia-smi query; null without --gpu and while the quiet file exists
 #
 # Other variables: CLAWD_NOW (epoch seconds; tests only, replaces the clock), CLAWD_PROC_DIR (tests only, replaces /proc: a
-# folder with `uptime` and, per process, `stat`, `cmdline` and `task/<pid>/children`) and CLAWD_COMMAND_TIMEOUT (see above).
+# folder with `uptime` and, per process, `stat`, `comm`, `cmdline` and `task/<tid>/children`), CLAWD_COMMAND_TIMEOUT (see above),
+# and for history CLAWD_HISTORY_TTL, CLAWD_HISTORY_MAX_LINES and CLAWD_HISTORY_MAX_SEGMENTS (see above; tests only).
 
 # fd 3 keeps the real stderr for usage errors; everything else stays silent (the widget reads stdout only)
 exec 3>&2 2>/dev/null
 umask 077
 
 usage() {
-    echo 'usage: clawd-status sessions | clawd-status services [--gpu]' >&3
+    echo 'usage: clawd-status sessions | clawd-status services [--gpu] | clawd-status history [--since <epoch>] [<session_id>]' >&3
     exit 2
 }
 
@@ -87,6 +121,8 @@ now=${CLAWD_NOW:-$EPOCHSECONDS}
 now=$((10#$now))
 quiet=false
 [[ -e $state_dir/quiet ]] && quiet=true
+history_on=true
+[[ -e $state_dir/no-history ]] && history_on=false
 
 # a session id as the hook writes it: it is the file's name, so nothing else is ever opened or deleted
 sid_re='^[A-Za-z0-9_-]{1,128}$'
@@ -378,7 +414,7 @@ def corrected($r; $since; $extra):
       elif $p[0] == "stale" then $r + {stale: true, stale_s: ($p[1] | tonumber)}
       else $r end ]
 | sort_by([-.rank, .since, .session_id]) as $s
-| {sessions: $s, quiet: $quiet, most_urgent: ($s[0].state // null), waiting: ([$s[] | select(.state == "waiting")] | length)}
+| {sessions: $s, quiet: $quiet, history: $history, most_urgent: ($s[0].state // null), waiting: ([$s[] | select(.state == "waiting")] | length)}
 JQ
 
 cmd_sessions() {
@@ -429,6 +465,7 @@ JQ
     program=$jq_common$'\n'$jq_probe$'\n'$program
 
     local -a lines=() dead=()
+    local -A dead_rec=() dead_pid=() dead_start=() replaced=()
     local live="" line rest pid start state rec stat nwait=0 first=null count=0 probe cutflag cmd since turn
     local -a pr_sid=() pr_probe=() pr_cmd=() pr_cut=() pr_since=() pr_turn=() pr_pid=() pr_start=()
     if (( ${#args[@]} )); then
@@ -463,6 +500,7 @@ JQ
         fi
         if [[ -z $stat ]]; then
             dead+=("$dir/$name.json" "$dir/.$name.lock" "$state_dir/notified/$name" "$state_dir/approved/$name")
+            dead_rec[$name]=$rec dead_pid[$name]=$pid dead_start[$name]=$start
             continue
         fi
         live+=${live:+,}$rec
@@ -496,7 +534,24 @@ JQ
         [[ $name =~ $sid_re && ! -e $dir/$name.json ]] && dead+=("$f")
     done
 
-    (( ${#dead[@]} )) && rm -f -- "${dead[@]}"
+    if (( ${#dead[@]} )); then
+        end_histories
+        if (( ${#replaced[@]} )); then
+            # a session id that started again (a resume) while the lock was awaited has a new session file, which is not ours to
+            # delete: nor is what the overlay remembered of it (approved/<sid> goes with the same name)
+            local -a gone=()
+            local p
+            for p in "${dead[@]}"; do
+                name=${p##*/}
+                name=${name#.}
+                name=${name%.json}
+                name=${name%.lock}
+                [[ -n ${replaced[$name]-} ]] || gone+=("$p")
+            done
+            dead=("${gone[@]}")
+        fi
+        (( ${#dead[@]} )) && rm -f -- "${dead[@]}"
+    fi
 
     # the overlay, when some session has something the process tree could say about it
     if (( ${#pr_sid[@]} )); then
@@ -506,15 +561,15 @@ JQ
             for key in "${!patch[@]}"; do
                 patches+=${patches:+,}\"$key\":\"${patch[$key]}\"
             done
-            if doc=$(printf '[%s]' "$live" | jq -c --argjson quiet "$quiet" --argjson now "$now" --argjson patch "{$patches}" "$jq_common"$'\n'"$jq_overlay") \
-                && [[ -n $doc ]]; then
+            if doc=$(printf '[%s]' "$live" | jq -c --argjson quiet "$quiet" --argjson history "$history_on" --argjson now "$now" \
+                    --argjson patch "{$patches}" "$jq_common"$'\n'"$jq_overlay") && [[ -n $doc ]]; then
                 printf '%s\n' "$doc"
                 return 0
             fi
         fi
     fi
 
-    printf '{"sessions":[%s],"quiet":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$first" "$nwait"
+    printf '{"sessions":[%s],"quiet":%s,"history":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$history_on" "$first" "$nwait"
 }
 
 # one probe, cut off after $1 seconds (and killed 1 s later if it ignores that); no stdin
@@ -763,8 +818,326 @@ cmd_services() {
           gpu: (if $smi == "" then null else gpu end) }' <<< "$records"
 }
 
+# --- history: $state_dir/history/<session_id>.jsonl, one JSON line per change of state (clawd-hook writes them) ---
+
+hist_dir=$state_dir/history
+hist_fd=
+
+# hist_lock <session_id>: takes the session's lock, the one the hook holds while it appends to the history, when the session
+# has a lock file. Fails (and leaves nothing open) when the lock is held for more than 2 s or there is no flock; a session
+# with no lock file has no hook running, so nothing needs waiting for. hist_unlock lets it go.
+hist_lock() {
+    local lock=$state_dir/sessions/.$1.lock
+    hist_fd=
+    [[ -f $lock && ! -L $lock ]] || return 0
+    exec {hist_fd}> "$lock" || { hist_fd=; return 1; }
+    flock -w 2 "$hist_fd" && return 0
+    exec {hist_fd}>&-
+    hist_fd=
+    return 1
+}
+hist_unlock() {
+    [[ -z $hist_fd ]] || exec {hist_fd}>&-
+    hist_fd=
+}
+
+# true when the last line of the file (blank lines do not count) says the session ended
+hist_ends_with_end() {
+    local -a rows=()
+    local i
+    mapfile -t rows < "$1" || return 1
+    for (( i = ${#rows[@]} - 1; i >= 0; i-- )); do
+        [[ ${rows[i]} =~ [^[:space:]] ]] || continue
+        [[ ${rows[i]} =~ \"state\"[[:space:]]*:[[:space:]]*\"ended\" ]]
+        return
+    done
+    return 1
+}
+
+# hist_same_dead_process <session id>: whether the session file is, still, the one of the process that was found dead (or is gone):
+# its pid and pid_start are the ones in dead_pid and dead_start (`-` for none). Read under the session's lock, where the hook, which
+# holds it while it writes the file, cannot change it.
+hist_same_dead_process() {
+    local f=$state_dir/sessions/$1.json content= pid= start=-
+    [[ -e $f ]] || return 0
+    IFS= read -r -N 65536 content < "$f"
+    [[ $content =~ \"pid\":[[:space:]]*([0-9]+) ]] && pid=${BASH_REMATCH[1]}
+    [[ $content =~ \"pid_start\":[[:space:]]*\"([0-9]+)\" ]] && start=${BASH_REMATCH[1]}
+    [[ $pid == "${dead_pid[$1]}" && $start == "${dead_start[$1]}" ]]
+}
+
+# end_histories: for every session `sessions` is about to delete (the records are in dead_rec, by session id) that has a
+# history file which does not end with an `ended` line: appends the end the hook never wrote. With no history file, or with
+# the history off, nothing happens, and no process is started. Once it holds the lock it looks again at the end of the file
+# (the hook's own SessionEnd may have come first) and at the session file: one that is another process by now (the session id
+# was resumed) gets no end, and is put in `replaced`, which keeps its files from being deleted.
+end_histories() {
+    local name file marker
+    [[ -e $state_dir/no-history ]] && return 0
+    for name in "${!dead_rec[@]}"; do
+        file=$hist_dir/$name.jsonl
+        [[ -f $file && ! -L $file ]] || continue
+        hist_ends_with_end "$file" && continue
+        marker=$(jq -nc --argjson now "$now" --argjson rec "${dead_rec[$name]}" '
+            def plain($max): if type == "string" then (.[0:400] | gsub("[\\p{C}\\p{Z}]+"; " ") | sub("^ "; "") | sub(" $"; "")
+                | if length > $max then .[0:$max - 1] + "…" else . end) else "" end;
+            ($rec.account) as $a
+            | {t: $now, state: "ended", activity: "none", detail: "Session closed without ending", project: ($rec.project | plain(120)),
+               account: (if ($a | type) == "object" and ($a.label | type) == "string" and ($a.color | type) == "string"
+                            and ($a.color | test("^#[0-9a-fA-F]{6}$"))
+                         then {label: ($a.label | plain(40)), color: $a.color} else {label: "Other", color: "#c8ced4"} end)}
+              + (($rec.detail | plain(80)) as $d | if $d == "" then {} else {prev_detail: $d} end)
+              + {lost: true}' < /dev/null) || continue
+        [[ -n $marker ]] || continue
+        # the hook's own SessionEnd may have come in the meantime (it holds this lock while it appends): look again
+        hist_lock "$name"
+        if hist_same_dead_process "$name"; then
+            hist_ends_with_end "$file" || printf '%s\n' "$marker" >> "$file"
+        else
+            replaced[$name]=1
+        fi
+        hist_unlock
+    done
+}
+
+
 case $1 in
     sessions) (( $# == 1 )) || usage; cmd_sessions; exit ;;
     services) shift; cmd_services "$@"; exit ;;
+    history) shift ;;   # on to the code below, which nothing else ever reads: bash parses a script as it runs it
     *) usage ;;
 esac
+
+# stale_temporaries: an interrupted trim leaves its `.<session id>.<pid>.tmp` in the history folder; one of the trim's own shape
+# that is more than a minute old goes (a younger one may be another look's trim at work). Only a file of that exact shape
+# is looked at, never a link or a folder.
+stale_temporaries() {
+    local f mtime
+    local -a tmps=()
+    for f in "$hist_dir"/.*.tmp; do
+        [[ ${f##*/} =~ ^\.[A-Za-z0-9_-]{1,128}\.[0-9]{1,10}\.tmp$ && -f $f && ! -L $f ]] && tmps+=("$f")
+    done
+    (( ${#tmps[@]} )) || return 0
+    while read -r mtime f; do
+        [[ $mtime =~ ^[0-9]+$ ]] && (( now - mtime > 60 )) && rm -f -- "$f"
+    done < <(stat -c '%Y %n' -- "${tmps[@]}")
+}
+
+# the empty answer: nothing recorded, or nothing that could be read
+history_empty() {
+    printf '{"enabled":%s,"now":%d,"since":%d,"live":[],"ended":[],"ended_count":0}\n' "$1" "$now" "$2"
+}
+
+cmd_history() {
+    local since= only= value
+    while (( $# )); do
+        case $1 in
+            --since)
+                [[ $# -ge 2 && $2 =~ ^[0-9]{1,12}$ ]] || usage
+                since=$((10#$2)); shift 2 ;;
+            -*) usage ;;
+            *)
+                [[ -z $only && $1 =~ $sid_re ]] || usage
+                only=$1; shift ;;
+        esac
+    done
+    local history_program
+read -r -d '' history_program <<'JQ'
+def states: ["ready", "working", "waiting", "done", "error"];
+def plain($max): if type == "string"
+  then (.[0:400] | gsub("[\\p{C}\\p{Z}]+"; " ") | sub("^ "; "") | sub(" $"; "") | if length > $max then .[0:$max - 1] + "…" else . end)
+  else "" end;
+def acct: if type == "object" and (.label | type) == "string" and (.color | type) == "string" and (.color | test("^#[0-9a-fA-F]{6}$"))
+          then {label: ((.label | plain(40)) | if . == "" then "Other" else . end), color: .color}
+          else {label: "Other", color: "#c8ced4"} end;
+# a line the hook could have written: a time and a state, nothing else is relied on
+def good: type == "object" and (.t | type) == "number" and .t >= 0 and .t <= 99999999999
+          and (.state | type) == "string" and (.state as $s | (states + ["ended"]) | index($s) != null);
+
+# what the segment's text is: a working one shows the last thing it did (what the line that ended it says it ended with),
+# every other one what it began with
+def segdetail($s; $closing):
+  if $s.state == "working" and $closing != null and ($closing.prev_detail | type) == "string" then $closing.prev_detail
+  else ($s.detail | if type == "string" then . else "" end) end;
+# the states of one life as consecutive segments; the last one ends at $end (null: it goes on). Neighbours of one state join.
+def segments($life; $mark; $end):
+  [ range(0; $life | length) as $i
+    | $life[$i] as $s
+    | $life[$i + 1] as $next
+    | {state: $s.state, from: $s.t, to: (if $next != null then $next.t else $end end), detail: segdetail($s; ($next // $mark))} ]
+  | reduce .[] as $g ([];
+      if length > 0 and .[-1].state == $g.state
+      then .[-1].to = $g.to | (if $g.state == "working" then .[-1].detail = $g.detail else . end)
+      else . + [$g] end);
+def clip($since): map(select(.to == null or .to > $since)) | map(if .from < $since then .from = $since else . end);
+def sums($now): reduce .[] as $g ({ready: 0, working: 0, waiting: 0, done: 0, error: 0};
+                                  .[$g.state] += ([($g.to // $now) - $g.from, 0] | max));
+def cap($max): if length > $max
+  then ((length - $max + 1) as $k
+        | [{state: "mixed", from: .[0].from, to: .[$k - 1].to, detail: "\($k) earlier changes", n: $k}] + .[$k:])
+  else . end;
+def tidy: map(.detail |= plain(80));
+
+($live | split(" ")) as $liveids
+| ([inputs | {f: input_filename, o: (try fromjson catch null)}] | group_by(.f)
+    | map({key: (.[0].f | split("/") | last | sub("\\.jsonl$"; "")), value: {n: length, lines: [.[].o | select(good)]}})) as $files
+| [ $files[]
+    | .key as $sid | .value as $v
+    # times never go back, whatever the clock did, and never come after now (a clock that was set back, a wrong line: a line
+    # from the future is read as of now, and does not pin the lines after it, nor an end, to that time)
+    | [foreach $v.lines[] as $l (0; ([([($l.t | floor), $now] | min), .] | max); . as $t | $l + {t: $t})] as $L0
+    # an `ended` line right after another is the same end written twice (the hook's own and the one `sessions` writes for a
+    # process that died, meeting in a race): the second goes
+    | [range(0; $L0 | length) as $i | $L0[$i] | select(.state != "ended" or $i == 0 or $L0[$i - 1].state != "ended")] as $L
+    | [range(0; $L | length) | select($L[.].state == "ended")] as $ends
+    | ($L | length > 0 and $L[-1].state == "ended") as $closed
+    # the newest life: after the one before the last end (when the file ends with one), else after the last end
+    | (if $closed then (if ($ends | length) > 1 then $ends[-2] + 1 else 0 end)
+       else (if ($ends | length) > 0 then $ends[-1] + 1 else 0 end) end) as $from
+    | ($L[$from:] | map(select(.state != "ended"))) as $states
+    | (if $closed then $L[-1] else null end) as $mark
+    | ($liveids | index($sid) != null) as $islive
+    | ($states | length > 0) as $some
+    | ($some and ($closed | not) and ($islive | not)) as $orphan
+    | (if $some then $states[-1] else null end) as $last
+    # a file nobody wants: nothing in it that is worth showing and no session, or an end (real or missing) older than the limit
+    | (if $only != "" then false
+       elif ($islive | not) and ($some | not) then true
+       elif $closed and ($islive | not) and $mark.t < $now - $ttl then true
+       elif $orphan and $last.t < $now - $ttl then true
+       else false end) as $remove
+    | (if $orphan and ($remove | not)
+       then {t: ([$now, $last.t] | max), state: "ended", activity: "none", detail: "Session closed without ending", project: $last.project,
+             account: $last.account, prev_detail: $last.detail, lost: true}
+       else $mark end) as $mark2
+    | {sid: $sid, n: $v.n, remove: $remove, orphan: ($orphan and ($remove | not)), mark: $mark2, states: $states,
+       ended: ($some and ($remove | not) and $mark2 != null)} ]
+| ( map(select(.ended | not) | select(.remove | not) | select(.states | length > 0))
+    | map(. as $f
+          | ($f.states[-1]) as $last
+          | (segments($f.states; null; null)) as $all
+          | ($all | clip($since)) as $win
+          | {session_id: $f.sid, project: ($last.project | plain(120)), account: ($last.account | acct), started_at: $f.states[0].t,
+             clipped: ($f.states[0].t < $since), segments: ($win | cap($maxseg) | tidy), totals: ($win | sums($now))})
+    | sort_by([.started_at, .session_id]) ) as $live_out
+| ( map(select(.ended))
+    | map(. as $f
+          | ($f.states[-1]) as $last
+          | (segments($f.states; $f.mark; $f.mark.t)) as $all
+          | ($all | sums($now)) as $t
+          | {session_id: $f.sid, project: ($last.project | plain(120)), account: ($last.account | acct), final_state: $last.state,
+             detail: ($all[-1].detail | plain(80)), ended_at: $f.mark.t, started_at: $f.states[0].t,
+             duration_s: ($f.mark.t - $f.states[0].t), working_s: $t.working, waiting_s: $t.waiting, lost: ($f.mark.lost == true)})
+    | map(select(.ended_at >= $since))
+    | sort_by([-.ended_at, .session_id]) ) as $ended_all
+| ( {enabled: true, now: $now, since: $since, live: $live_out, ended: $ended_all[0:50], ended_count: ($ended_all | length)} | tojson ),
+  ( if $only != "" then empty else
+      ( .[] | select(.remove) | "rm\t\(.sid)" ),
+      ( .[] | select(.orphan) | "append\t\(.sid)\t\(.mark | {t, state, activity, detail, project, account, prev_detail, lost} | tojson)" ),
+      ( .[] | select(.remove | not) | select(.n > $maxlines) | "trim\t\(.sid)" )
+    end )
+JQ
+    local ttl=${CLAWD_HISTORY_TTL:-86400} maxlines=${CLAWD_HISTORY_MAX_LINES:-500} maxseg=${CLAWD_HISTORY_MAX_SEGMENTS:-48}
+    [[ $ttl =~ ^[0-9]{1,9}$ ]] || ttl=86400
+    [[ $maxlines =~ ^[0-9]{1,9}$ ]] || maxlines=500
+    [[ $maxseg =~ ^[0-9]{1,6}$ ]] || maxseg=48
+    ttl=$((10#$ttl)) maxlines=$((10#$maxlines)) maxseg=$((10#$maxseg))
+    (( maxlines >= 1 )) || maxlines=500
+    (( maxseg >= 2 )) || maxseg=2
+    [[ -n $since ]] || since=$(( now > ttl ? now - ttl : 0 ))
+
+    # With the history off nothing is recorded and nothing is shown, but what was recorded still expires: a full look deletes
+    # the files that are past their time and cuts the long ones (it never adds a line). One session id changes nothing.
+    local enabled=true
+    [[ -e $state_dir/no-history ]] && enabled=false
+    if [[ $enabled == false && -n $only ]]; then
+        history_empty false "$since"
+        return 0
+    fi
+
+    shopt -s nullglob
+    local f name
+    local -a files=() empty=()
+    if [[ -n $only ]]; then
+        f=$hist_dir/$only.jsonl
+        [[ -s $f && ! -L $f ]] && files+=("$f")
+    else
+        for f in "$hist_dir"/*.jsonl; do
+            name=${f##*/}
+            name=${name%.jsonl}
+            [[ $name =~ $sid_re && -f $f && ! -L $f ]] || continue
+            if [[ -s $f ]]; then
+                files+=("$f")
+            elif [[ ! -e $state_dir/sessions/$name.json ]]; then
+                empty+=("$name")   # nothing in it, and no session that could be about to write its first line
+            fi
+        done
+        for name in "${empty[@]}"; do
+            # under the session's lock, which the hook holds while it writes: and looked at again once it is ours. A lock that is held
+            # (for more than 2 s) means somebody is at work there: the file stays until the next look.
+            f=$hist_dir/$name.jsonl
+            if hist_lock "$name"; then
+                [[ -s $f || -e $state_dir/sessions/$name.json ]] || rm -f -- "$f"
+            fi
+            hist_unlock
+        done
+        stale_temporaries
+    fi
+    if (( ! ${#files[@]} )); then
+        history_empty "$enabled" "$since"
+        return 0
+    fi
+
+    local live=""
+    for f in "$state_dir/sessions"/*.json; do
+        name=${f##*/}
+        name=${name%.json}
+        [[ $name =~ $sid_re ]] && live+=${live:+ }$name
+    done
+
+    local out
+    local -a rows=()
+    out=$(jq -nrR --argjson now "$now" --argjson since "$since" --argjson ttl "$ttl" --argjson maxlines "$maxlines" \
+              --argjson maxseg "$maxseg" --arg live "$live" --arg only "$only" "$history_program" -- "${files[@]}" < /dev/null)
+    mapfile -t rows <<< "$out"
+    if [[ -z ${rows[0]} ]]; then   # jq could not run at all: say so with an empty answer, and touch nothing
+        history_empty "$enabled" "$since"
+        return 0
+    fi
+
+    local row action rest tmp
+    for row in "${rows[@]:1}"; do
+        action=${row%%$'\t'*}
+        rest=${row#*$'\t'}
+        name=${rest%%$'\t'*}
+        [[ $name =~ $sid_re ]] || continue
+        f=$hist_dir/$name.jsonl
+        [[ -f $f && ! -L $f ]] || continue
+        case $action in
+            rm) rm -f -- "$f" ;;
+            append)
+                [[ $enabled == true ]] || continue
+                # only while there is still no session: one that started since the look would have its first line after
+                # an end that is not its own (the hook holds this lock from before it writes the session file)
+                # and that nobody wrote the end meanwhile (the hook's SessionEnd, or `sessions` for a process that died)
+                hist_lock "$name"
+                [[ -e $state_dir/sessions/$name.json ]] || hist_ends_with_end "$f" || printf '%s\n' "${rest#*$'\t'}" >> "$f"
+                hist_unlock
+                ;;
+            trim)
+                tmp=$hist_dir/.$name.$$.tmp
+                if hist_lock "$name"; then
+                    { tail -n "$maxlines" -- "$f" > "$tmp" && mv -f -- "$tmp" "$f"; } || rm -f -- "$tmp"
+                fi
+                hist_unlock
+                ;;
+        esac
+    done
+    if [[ $enabled == true ]]; then
+        printf '%s\n' "${rows[0]}"
+    else
+        history_empty false "$since"
+    fi
+}
+
+cmd_history "$@"

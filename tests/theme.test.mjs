@@ -2,7 +2,7 @@
 // control sizes), so one change reaches every file, and the contrast of text against what it is drawn on.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { colors, fonts, radii, sizes, gaps } from '../package/contents/code/theme.mjs';
+import { colors, fonts, radii, sizes, gaps, delays } from '../package/contents/code/theme.mjs';
 import { stateColor } from '../package/contents/code/format.mjs';
 import { serviceRows } from '../package/contents/code/services.mjs';
 
@@ -78,4 +78,35 @@ test('text on the filled controls, the bars, the tags and the office', () => {
   assert.ok(contrast(colors.text, colors.tag) >= 7);
   assert.ok(contrast(colors.text, colors.tagSelected) >= 4.5);
   assert.ok(contrast(colors.stationLabel, colors.scene) >= 7);
+});
+
+test('the timeline strip: a thin bar, a narrowest segment, and every state colour shows against the track', () => {
+  assert.ok(sizes.timeline >= 6 && sizes.timeline <= 8);
+  assert.ok(Number.isInteger(sizes.timeline) && Number.isInteger(sizes.timelineMin) && sizes.timelineMin >= 2);
+  assert.ok(sizes.recentRow >= sizes.control && sizes.recentRow < sizes.row);
+  // the track is the scene's dark, and the strip is drawn on the open row (rowSelected): the colours must stand out from both
+  for (const state of ['waiting', 'error', 'working', 'done', 'ready']) {
+    assert.ok(contrast(colors[state], colors.scene) >= 3, `${state} on the track: ${contrast(colors[state], colors.scene).toFixed(2)}`);
+    assert.ok(contrast(colors[state], colors.rowSelected) >= 3, `${state} on the open row`);
+  }
+  assert.ok(contrast(colors.scene, colors.rowSelected) >= 1.1);
+  // the folded part of an old timeline is muted: not one of the state colours
+  for (const state of ['waiting', 'error', 'working', 'done', 'ready']) assert.notEqual(colors.cardBorder, colors[state]);
+  assert.ok(contrast(colors.cardBorder, colors.scene) >= 1.3);
+});
+
+test('the columns of the session list and of the Recently finished list come from the theme, and fit in the scene', () => {
+  assert.deepEqual([sizes.colProject, sizes.colAccount, sizes.colState], [150, 70, 72]);
+  assert.ok(Number.isInteger(sizes.recentRows) && sizes.recentRows >= 3);
+  // the Recently finished row: a dot, the project, the account, the state (what is left), the total and the end, five gaps, two paddings
+  const fixed = 2 * gaps.large + sizes.dot + sizes.colProject + sizes.colAccount + sizes.colTotal + sizes.colEnded + 5 * gaps.large;
+  assert.ok(sizes.scene - fixed >= 200, `the state text has ${sizes.scene - fixed} px`);
+  // a session row: a dot, three columns and the detail (what is left, at least 300)
+  assert.ok(sizes.scene - (2 * gaps.large + sizes.dot + sizes.colProject + sizes.colAccount + sizes.colState + 4 * gaps.large) >= 300);
+});
+
+test('the tooltip delays are in the theme, the one on the strip quicker than the others', () => {
+  assert.equal(delays.tooltip, 400);
+  assert.ok(delays.segment > 0 && delays.segment < delays.tooltip);
+  for (const v of Object.values(delays)) assert.ok(Number.isInteger(v));
 });

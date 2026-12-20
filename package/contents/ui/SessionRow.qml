@@ -1,6 +1,8 @@
 // One session in the list.
 // The header shows state dot, project, account label in its colour, the detail (elided), and the state with
-// its age. Clicking the header expands the row to the three actions. The roles come from Backend's model.
+// its age. Clicking the header expands the row to the session's timeline (see Timeline.qml: where the history is on) and the
+// three actions. The roles come from Backend's model; the timeline's data (`historyEntry` and `historyNow`) is set by the
+// popup from the Backend's history.
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
@@ -23,6 +25,13 @@ Item {
 
     property bool expanded: false
 
+    // The history: this session's entry of the last `clawd-status history` (null: none recorded), the document's clock, whether
+    // the last poll failed, and whether the history is on at all (off: the row has no timeline, and no room for one).
+    property var historyEntry: null
+    property double historyNow: 0
+    property bool historyFailed: false
+    property bool historyOn: true
+
     signal toggled()
     signal goClicked()
     signal codeClicked()
@@ -31,7 +40,10 @@ Item {
     readonly property color stateTint: Format.stateColor(sstate)
 
     implicitWidth: Theme.sizes.scene
-    implicitHeight: header.height + (expanded ? actions.height + Theme.gaps.medium : 0)
+    // the opened row: the timeline (the same height whether or not it has anything to show yet, so the answer arriving
+    // does not move the buttons under the pointer), then the actions
+    readonly property int timelineBlock: historyOn ? Theme.gaps.small + timeline.implicitHeight + Theme.gaps.medium : 0
+    implicitHeight: header.height + (expanded ? timelineBlock + actions.height + Theme.gaps.medium : 0)
     height: implicitHeight
 
     Rectangle {
@@ -84,7 +96,7 @@ Item {
                 objectName: "rowProject"
                 textFormat: Text.PlainText
                 Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 150
+                Layout.preferredWidth: Theme.sizes.colProject
                 text: row.project
                 elide: Text.ElideRight
                 color: Theme.colors.text
@@ -95,7 +107,7 @@ Item {
                 objectName: "rowAccount"
                 textFormat: Text.PlainText
                 Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 70
+                Layout.preferredWidth: Theme.sizes.colAccount
                 text: row.acctLabel
                 elide: Text.ElideRight
                 color: row.acctColor
@@ -116,7 +128,7 @@ Item {
             ColumnLayout {
                 objectName: "rowState"
                 Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 72
+                Layout.preferredWidth: Theme.sizes.colState
                 spacing: Theme.gaps.small
                 Text {
                     textFormat: Text.PlainText
@@ -139,12 +151,24 @@ Item {
         }
     }
 
+    Timeline {
+        id: timeline
+        objectName: "rowTimeline"
+        visible: row.expanded && row.historyOn
+        x: Theme.gaps.large
+        y: header.height + Theme.gaps.small
+        width: row.width - 2 * Theme.gaps.large
+        entry: row.expanded ? row.historyEntry : null     // a closed row works out nothing
+        now: row.historyNow
+        failed: row.historyFailed
+    }
+
     Row {
         id: actions
         objectName: "rowActions"
         visible: row.expanded
         x: Theme.gaps.large + Theme.sizes.dot + Theme.gaps.large   // under the project name
-        y: header.height
+        y: header.height + row.timelineBlock
         height: Theme.sizes.control
         spacing: Theme.gaps.medium
 

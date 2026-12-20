@@ -70,6 +70,22 @@ export const sizes = {
   focusRing: 2,   // width of the keyboard focus ring, and how far outside its control it is drawn
   card: 852,      // the popup's width
   scene: 820,     // the office's width (the card minus 16 px of padding on each side)
+  timeline: 8,    // the height of a session's timeline strip, drawn on whole pixels
+  timelineMin: 3, // the narrowest a segment of that strip is drawn, so a short wait is still seen
+  recentRow: 32,  // a row of the Recently finished list (a control's height: they are one line of text)
+  recentRows: 4,  // how many of them show before the list scrolls
+  // the columns of a session row and of a Recently finished row, which share the first three (the dot, then these)
+  colProject: 150,
+  colAccount: 70,
+  colState: 72,   // a session row's state and age
+  colTotal: 90,   // a Recently finished row's "25 m in all"
+  colEnded: 130,  // and its "ended 2 h 5 m ago"
+};
+
+// How long the pointer rests on something before its tooltip shows (milliseconds)
+export const delays = {
+  tooltip: 400,
+  segment: 200,   // a segment of a timeline strip: there are many next to each other, so it follows the pointer quickly
 };
 
 export const gaps = {
