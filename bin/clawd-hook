@@ -11,8 +11,9 @@
 #
 # History: on each change of state (and for SessionStart of a new session and SessionEnd) the same jq call also emits
 # one compact JSON line, which the shell appends (a builtin redirect, under the session's lock) to
-# $CLAWD_STATE_DIR/history/<session_id>.jsonl: {t, state, activity, detail, project, account[, prev_detail]}. That is
-# no more than the session file holds: the project is the last part of the folder, never the path. `prev_detail` is the
+# $CLAWD_STATE_DIR/history/<session_id>.jsonl: {t, state, activity, detail, project, account[, prev_detail]}. The fields are
+# the session file's own kinds: the project is the last part of the folder, never the path (folded to one line and cut to 80
+# characters like the detail); but the file keeps past details too, up to 500 changes for a session's life. `prev_detail` is the
 # detail the previous state ended with ("Edit · sampler.py" for a `working` that ends in `done`). SessionEnd appends
 # {state: "ended", ...} before it deletes the session file. The file is never trimmed here (clawd-status history
 # does that), and a file named $CLAWD_STATE_DIR/no-history turns the recording off.
@@ -204,7 +205,7 @@ if type != "object" or .session_id != $sid then empty else
       # the end of a session that has a file: its last word in the history (nothing for one this hook never saw)
       ( if $hist and $ps != null then
           (($in.cwd | str) // ($p.cwd | str) // "") as $cwd
-          | ({t: $now, state: "ended", activity: "none", detail: "Session ended", project: project($cwd), account: account}
+          | ({t: $now, state: "ended", activity: "none", detail: "Session ended", project: (project($cwd) | oneline | cut), account: account}
              + (if $pd != null then {prev_detail: ($pd | oneline | cut)} else {} end))
           | tojson
         else "" end )
@@ -310,7 +311,7 @@ if type != "object" or .session_id != $sid then empty else
     # break out of them.
     | ($new | tojson),
       ( if $hist and $new.state != $ps then
-          ($new | {t: $now, state, activity, detail, project, account}
+          ($new | {t: $now, state, activity, detail, project: (.project | oneline | cut), account}
            + (if $pd != null then {prev_detail: ($pd | oneline | cut)} else {} end))
           | tojson
         else "" end ),

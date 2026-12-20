@@ -98,6 +98,28 @@ class WhatIsAppended(HistoryCase):
         self.assertEqual(len(second["prev_detail"]), 80)
         self.assertEqual(first["project"], "é")
 
+    def test_a_long_folder_name_is_cut_in_the_history_and_not_in_the_session_file(self):
+        # the project is cut like the detail (80 characters, one line); the session file keeps what it always kept
+        name = "very-long-project-name-" + "x" * 300
+        cwd = f"/tmp/clawd-fixture/{name}"
+        self.run_hook(fixture("UserPromptSubmit", cwd=cwd), now=T0)
+        self.run_hook(fixture("SessionEnd", cwd=cwd), now=T0 + 5)
+        first, end = self.lines()
+        for entry in (first, end):
+            self.assertEqual(len(entry["project"]), 80)
+            self.assertTrue(entry["project"].startswith("very-long-project-name-xxx"))
+            self.assertTrue(entry["project"].endswith("…"))
+        self.assertEqual(len(self.history_path().read_text().splitlines()), 2)
+        self.run_hook(fixture("UserPromptSubmit", cwd=cwd), now=T0 + 10)
+        self.assertEqual(self.read()["project"], name)
+
+    def test_a_folder_name_with_a_line_break_in_it_stays_on_one_line_in_the_history(self):
+        self.run_hook(fixture("UserPromptSubmit", cwd="/tmp/a\nb\tc \u2028d"), now=T0)
+        (entry,) = self.lines()
+        self.assertEqual(entry["project"], "a b c d")
+        self.assertNotRegex(entry["project"], r"[\x00-\x1f\x7f\u2028\u2029]")
+        self.assertEqual(len(self.history_path().read_text().splitlines()), 1)
+
     def test_subagent_events_that_change_no_state_add_no_line(self):
         self.run_hook(fixture("UserPromptSubmit"), now=T0)
         for i, name in enumerate(("SubagentStart", "PreToolUse_Read_subagent", "PostToolUse_Read_subagent")):
