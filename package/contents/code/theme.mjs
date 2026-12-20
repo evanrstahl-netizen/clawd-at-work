@@ -70,6 +70,9 @@ export const sizes = {
   focusRing: 2,   // width of the keyboard focus ring, and how far outside its control it is drawn
   card: 852,      // the popup's width
   scene: 820,     // the office's width (the card minus 16 px of padding on each side)
+  timeline: 8,    // the height of a session's timeline strip, drawn on whole pixels
+  timelineMin: 3, // the narrowest a segment of that strip is drawn, so a short wait is still seen
+  recentRow: 32,  // a row of the Recently finished list (a control's height: they are one line of text)
 };
 
 export const gaps = {

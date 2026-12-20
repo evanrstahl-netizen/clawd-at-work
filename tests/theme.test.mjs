@@ -79,3 +79,18 @@ test('text on the filled controls, the bars, the tags and the office', () => {
   assert.ok(contrast(colors.text, colors.tagSelected) >= 4.5);
   assert.ok(contrast(colors.stationLabel, colors.scene) >= 7);
 });
+
+test('the timeline strip: a thin bar, a narrowest segment, and every state colour shows against the track', () => {
+  assert.ok(sizes.timeline >= 6 && sizes.timeline <= 8);
+  assert.ok(Number.isInteger(sizes.timeline) && Number.isInteger(sizes.timelineMin) && sizes.timelineMin >= 2);
+  assert.ok(sizes.recentRow >= sizes.control && sizes.recentRow < sizes.row);
+  // the track is the scene's dark, and the strip is drawn on the open row (rowSelected): the colours must stand out from both
+  for (const state of ['waiting', 'error', 'working', 'done', 'ready']) {
+    assert.ok(contrast(colors[state], colors.scene) >= 3, `${state} on the track: ${contrast(colors[state], colors.scene).toFixed(2)}`);
+    assert.ok(contrast(colors[state], colors.rowSelected) >= 3, `${state} on the open row`);
+  }
+  assert.ok(contrast(colors.scene, colors.rowSelected) >= 1.1);
+  // the folded part of an old timeline is muted: not one of the state colours
+  for (const state of ['waiting', 'error', 'working', 'done', 'ready']) assert.notEqual(colors.cardBorder, colors[state]);
+  assert.ok(contrast(colors.cardBorder, colors.scene) >= 1.3);
+});

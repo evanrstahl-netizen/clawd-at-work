@@ -3,6 +3,9 @@
 # arguments to $FAKE_WIDGET_DIR/calls.log and prints a canned answer:
 #   sessions   $FAKE_WIDGET_DIR/sessions.json, else an empty session list
 #   services   $FAKE_WIDGET_DIR/services.json (exit 1 and no output when the file is missing)
+#   history    $FAKE_WIDGET_DIR/history.json (exit 1 and no output when the file is missing), with every {{now}}, {{now-90}} or
+#              {{now+5}} in it replaced by the epoch seconds of the moment of the call plus or minus that many, so a test can
+#              describe "a session that finished 4 minutes ago" without knowing the time
 : "${FAKE_WIDGET_DIR:?}"
 printf 'clawd-status %s\n' "$*" >> "$FAKE_WIDGET_DIR/calls.log"
 case $1 in
@@ -16,6 +19,17 @@ case $1 in
     services)
         [[ -f $FAKE_WIDGET_DIR/services.json ]] || exit 1
         cat "$FAKE_WIDGET_DIR/services.json"
+        ;;
+    history)
+        [[ -f $FAKE_WIDGET_DIR/history.json ]] || exit 1
+        text=$(< "$FAKE_WIDGET_DIR/history.json")
+        now=$(date +%s)
+        re='\{\{now([-+][0-9]+)?\}\}'
+        while [[ $text =~ $re ]]; do
+            offset=${BASH_REMATCH[1]:-+0}
+            text=${text/"${BASH_REMATCH[0]}"/$((now + offset))}
+        done
+        printf '%s\n' "$text"
         ;;
     *) exit 2 ;;
 esac

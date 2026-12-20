@@ -14,11 +14,18 @@
 //   an exit 4 becomes `confirm`, the question the popup shows before it reruns with --force.
 //   The New session menu's list and launch go through `clawd-new-session`; Open in Code and Open folder go through
 //   `clawd-launch`.
+// - History: `clawd-status history` once when the popup opens and then every 15 s while it is open and quiet mode is off;
+//   never while it is closed, and never by the sessions poll. `history` is the last good document (null before the first
+//   answer), `endedModel` the sessions that ended in the last 24 h as a ListModel updated in place by id, `entryOf(sid)` the
+//   timeline of one session. `closedAt` is when the popup was last closed (kept here, in memory: it is the widget's own
+//   state, no file): opened again after more than 10 minutes, the popup says what changed meanwhile (`awayText`, shown for
+//   15 s in the header's second line).
 import QtQuick
 import org.kde.plasma.plasma5support as Plasma5Support
 import "../code/paths.js" as Paths
 import "../code/format.mjs" as Format
 import "../code/services.mjs" as Svc
+import "../code/history.mjs" as Hist
 
 Item {
     id: backend
@@ -61,6 +68,26 @@ Item {
     property int questionGraceMs: 500
     property var profiles: []            // the New session menu's entries: [{name, label}]
 
+    // History: the last good `clawd-status history` document (null before the first answer), and whether the last poll failed.
+    // `historyOff` is true once the script has said the history is switched off (the file no-history): the popup then shows
+    // no timeline and no Recently finished line. `historyNow` is the document's own clock, which the timelines end on.
+    property var history: null
+    property bool historyFailed: false
+    readonly property bool historyOff: history !== null && !Hist.enabled(history)
+    readonly property double historyNow: history && typeof history.now === "number" ? history.now : 0
+    readonly property alias endedModel: endedStore
+    property int historyAnswers: 0       // how many history polls have answered (the QML tests wait on it)
+    property string historyCmd: ""       // the history poll in flight ("" = none)
+    property double historyStarted: 0
+    property int historyIntervalMs: 15000
+    // While you were away: when the popup was last closed (epoch seconds, 0 = not seen closed yet), how long it must have been
+    // closed before it says what changed, the time to look back to while the answer is awaited, and the note itself.
+    property double closedAt: 0
+    property int awayAfterS: Hist.AWAY_AFTER_S
+    property double awaySince: 0
+    property string awayText: ""
+    property int awayShownMs: 15000
+
     readonly property string stateDir: '"${CLAWD_STATE_DIR:-$HOME/.local/state/clawd-panel}"'
 
     // command -> callbacks waiting for its result
@@ -85,6 +112,10 @@ Item {
 
     ListModel {
         id: serviceStore
+    }
+
+    ListModel {
+        id: endedStore
     }
 
     Plasma5Support.DataSource {
@@ -392,6 +423,97 @@ Item {
         confirm = null;
     }
 
+    // ---- history ----
+
+    // the time the away note is counted from and to (epoch seconds); `clock`, when set, replaces the system clock (the tests
+    // and the picture scenes set it, the widget never does)
+    property var clock: null
+
+    function nowSeconds() {
+        return clock ? clock() : Math.floor(Date.now() / 1000);
+    }
+
+    // `clawd-status history`, only while the popup is open: it reads the history files, which the sessions poll never does.
+    function pollHistory() {
+        if (!popupOpen) return;
+        const cmd = Format.shellQuote(Paths.binDir + "/clawd-status") + " history";
+        if (historyCmd !== "") {
+            if (Date.now() - historyStarted < 20000) return;
+            delete waiting[historyCmd];                // silent for 20 s: drop it and ask again
+            executable.disconnectSource(historyCmd);
+            historyCmd = "";
+        }
+        historyCmd = cmd;
+        historyStarted = Date.now();
+        run(cmd, function (r) {
+            if (historyCmd === cmd) historyCmd = "";
+            onHistoryPolled(r);
+        });
+    }
+
+    function onHistoryPolled(r) {
+        historyAnswers += 1;
+        let doc = null;
+        if (r.exitCode === 0) {
+            try {
+                doc = JSON.parse(r.stdout);
+            } catch (e) {
+                doc = null;
+            }
+        }
+        if (!doc || typeof doc !== "object" || !Array.isArray(doc.live) || !Array.isArray(doc.ended)) {
+            historyFailed = true;                      // what was known stays (it is only a little old); nothing new is shown
+            awaySince = 0;
+            return;
+        }
+        historyFailed = false;
+        history = doc;
+        syncEnded();
+        if (awaySince > 0) {
+            const since = awaySince;
+            awaySince = 0;
+            const text = Hist.enabled(doc) ? Hist.awaySummary(doc, since) : "";
+            if (text !== "" && popupOpen) {
+                awayText = text;
+                awayTimer.restart();
+            }
+        }
+    }
+
+    // the timeline of one session, or null when none was recorded
+    function entryOf(sid) {
+        return Hist.liveEntry(history, sid);
+    }
+
+    // Keeps endedModel equal to the Recently finished rows, newest first, changing only what differs (a poll never rebuilds a row).
+    function syncEnded() {
+        const rows = Hist.endedRows(history, historyNow);
+        const keep = {};
+        for (let i = 0; i < rows.length; i++) {
+            const r = rows[i];
+            keep[r.key] = true;
+            let at = -1;
+            for (let j = i; j < endedStore.count; j++) {
+                if (endedStore.get(j).key === r.key) {
+                    at = j;
+                    break;
+                }
+            }
+            if (at < 0) {
+                endedStore.insert(i, r);
+            } else {
+                if (at !== i) endedStore.move(at, i, 1);
+                const old = endedStore.get(i);
+                for (const k in r) {
+                    if (old[k] !== r[k]) endedStore.setProperty(i, k, r[k]);
+                }
+            }
+        }
+        for (let k = endedStore.count - 1; k >= 0; k--) {
+            if (!keep[endedStore.get(k).key]) endedStore.remove(k);
+        }
+    }
+
     // ---- New session ----
 
     function loadProfiles() {
@@ -415,14 +537,25 @@ Item {
     // false until the whole item, the DataSource included, has been built: a command connected to the engine before
     // that is lost, and with it the poll that was "in flight" (seen when the Backend is created with the popup open)
     property bool ready: false
-    Component.onCompleted: ready = true
+    Component.onCompleted: {
+        ready = true;
+        if (popupOpen) pollHistory();          // created with the popup open: the opening is now
+    }
 
     onPopupOpenChanged: {
         if (!ready) return;
         if (popupOpen) {
             pollServices();                    // do not show 30 s old state
+            // the history is read once now, whatever quiet mode says, and say what changed if the popup was closed for long
+            awaySince = Hist.wasAway(closedAt, nowSeconds(), awayAfterS) ? closedAt : 0;
+            awayText = "";
+            pollHistory();
         } else {
             confirm = null;                    // a question left open must not wait for the next opening
+            closedAt = nowSeconds();
+            awaySince = 0;
+            awayText = "";
+            awayTimer.stop();
         }
     }
 
@@ -484,6 +617,25 @@ Item {
         running: true
         triggeredOnStart: true
         onTriggered: backend.pollServices()
+    }
+
+    // History: every 15 s while the popup is open and quiet mode is off (and the script has not said it is switched off); the
+    // read on opening is not this timer's
+    Timer {
+        id: historyTimer
+        objectName: "historyTimer"
+        interval: backend.historyIntervalMs
+        repeat: true
+        running: backend.popupOpen && !backend.quiet && !backend.historyOff
+        onTriggered: backend.pollHistory()
+    }
+
+    // the "while you were away" note goes after a while
+    Timer {
+        id: awayTimer
+        objectName: "awayTimer"
+        interval: backend.awayShownMs
+        onTriggered: backend.awayText = ""
     }
 
     // gives up on a clawd-service command that never answers

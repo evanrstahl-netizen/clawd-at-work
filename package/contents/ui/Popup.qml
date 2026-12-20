@@ -1,6 +1,8 @@
 // The popup: a header (the title and the New session, Keep open and Quiet buttons, then a line with the summary and the
-// GPU line), the office, the session list, and the Services section. 852 px wide (820 of scene and 16 px margins); the
-// list shows up to six rows and scrolls beyond that. Colours, sizes and gaps come from code/theme.mjs.
+// GPU line), the office, the session list, the Recently finished line and the Services section. 852 px wide (820 of scene and
+// 16 px margins); the list shows up to six rows and scrolls beyond that. An opened row shows the session's timeline; the
+// header's second line says what changed while the popup was closed for long (the Backend's awayText). Colours, sizes and
+// gaps come from code/theme.mjs.
 pragma ComponentBehavior: Bound
 
 import QtQuick
@@ -36,6 +38,8 @@ Item {
 
     // The New session menu is open
     property bool menuOpen: false
+    // The Recently finished list is open (it is closed each time the popup is)
+    property bool recentOpen: false
 
     function select(sid) {
         selectedId = (selectedId === sid) ? "" : sid;
@@ -51,7 +55,10 @@ Item {
     }
 
     onPopupOpenChanged: {
-        if (!popupOpen) menuOpen = false;
+        if (!popupOpen) {
+            menuOpen = false;
+            recentOpen = false;
+        }
     }
 
     Rectangle {
@@ -129,9 +136,11 @@ Item {
                     objectName: "headerSummary"
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
-                    text: Format.summary(popup.backend ? popup.backend.sessions : [])
+                    // for a few seconds after a long absence it says what changed meanwhile (the Backend's awayText)
+                    readonly property bool away: popup.backend ? popup.backend.awayText.length > 0 : false
+                    text: away ? popup.backend.awayText : Format.summary(popup.backend ? popup.backend.sessions : [])
                     elide: Text.ElideRight
-                    color: Theme.colors.textSecondary
+                    color: away ? Theme.colors.text : Theme.colors.textSecondary
                     font.pixelSize: Theme.fonts.secondary
                 }
                 // the GPU line: one nvidia-smi call every 5 s while the popup is open; none in quiet mode
@@ -206,6 +215,7 @@ Item {
         // the session list
         ListView {
             id: list
+            objectName: "sessionList"
             Layout.fillWidth: true
             Layout.preferredHeight: count > popup.maxRows
                 ? popup.maxRows * popup.rowHeight + (popup.maxRows - 1) * popup.rowSpacing
@@ -224,6 +234,10 @@ Item {
                 id: sessionRow
                 width: ListView.view.width
                 expanded: popup.selectedId === sessionRow.sid
+                historyEntry: popup.backend ? popup.backend.entryOf(sessionRow.sid) : null
+                historyNow: popup.backend ? popup.backend.historyNow : 0
+                historyFailed: popup.backend ? popup.backend.historyFailed : false
+                historyOn: popup.backend ? !popup.backend.historyOff : false
                 onToggled: popup.select(sessionRow.sid)
                 onGoClicked: popup.backend.go(sessionRow.sid)
                 onCodeClicked: popup.backend.openInCode(sessionRow.cwd)
@@ -240,6 +254,19 @@ Item {
                 color: Theme.colors.textMuted
                 font.pixelSize: Theme.fonts.secondary
             }
+        }
+
+        // The sessions that ended in the last 24 h: one line, always there while the history is on (so Services stays where it is
+        // as sessions end), a list when opened
+        Recent {
+            id: recentSection
+            objectName: "recent"
+            Layout.fillWidth: true
+            visible: popup.backend ? !popup.backend.historyOff : false
+            model: popup.backend ? popup.backend.endedModel : null
+            failed: popup.backend ? popup.backend.historyFailed : false
+            expanded: popup.recentOpen
+            onToggled: popup.recentOpen = !popup.recentOpen
         }
 
         // the line above the Services section: there when the section is
