@@ -193,8 +193,10 @@ shown for a live session.
 
 `bin/clawd-status history [--since <epoch>] [<session_id>]` prints one line. The widget runs it when the popup opens and every
 15 s while it is open, and never while it is closed. `sessions` reads a history file in one case only: when it drops a session
-whose process is gone and that session has a history, it reads the file's last line (to see whether the end is already
-there), takes the session's lock, looks again, and appends the end. So the once-a-second poll costs what it did.
+whose process is gone and that session has a history, it reads that whole file with a shell builtin (at most about 500 lines) to
+see whether its last non-blank line is already an end, takes the session's lock, looks again at the end of the file and at the
+session file (a session id that started again meanwhile, a resume, has a different process in its file: it gets no end, and its
+files are not deleted), and appends the end. So the once-a-second poll costs what it did.
 
 ```json
 {"enabled":true,"now":1797700500,"since":1797614100,
@@ -262,10 +264,9 @@ very long session can be lost: its duration is then counted from the oldest line
 
 `Backend.qml` runs `clawd-status history` when the popup opens (whatever Quiet mode says), then every 15 seconds while it is open
 and Quiet mode is off, and never while it is closed. A history that says `enabled: false`, or a sessions poll that says
-`"history": false`, stops that timer (the opening's read still happens: it is what expires old files); and the popup makes no
-room for the history until both say it is on, which they do from the first sessions poll, before the popup is first opened.
-A poll that is silent for 20 s is dropped and asked again; each poll ends in its own `#<n>` comment so that the engine never
-answers the new one with the process that is still hanging. `package/contents/code/history.mjs` does the rest (it has the tests in `tests/history.test.mjs`):
+`"history": false`, stops that timer (the opening's read still happens: it is what expires old files), and the popup makes no
+room for the history unless either of them says it is off; the sessions poll says so from the start, before the popup is first
+opened. A sessions poll that turns the history on while the popup is open reads it at once. `package/contents/code/history.mjs` does the rest (it has the tests in `tests/history.test.mjs`):
 
 - **The strip** (`Timeline.qml`): the segments laid out over the row's width in whole pixels, each as wide as its share of the
   time and at least 3 pixels (`sizes.timelineMin`); what the narrow ones take extra comes off the widest. The open segment ends
@@ -454,6 +455,13 @@ takes up to 126 s). After that it gives up: the buttons are enabled again and th
 **How often the widget asks.** Sessions: every second while the popup is open, every 2 seconds while it is closed.
 The history: once when the popup opens, then every 15 seconds while it is open and Quiet mode is off, never while it is closed
 (see [History](#history)).
+
+**A poll that never answers.** A sessions poll silent for 10 s, a services or history poll silent for 20 s is dropped (forgotten,
+and the engine told to let go of it) and asked again. The engine keeps a source for a moment after that, and the same command
+text asked at once, or on the next tick, is answered by the process that is still hanging (a probe: 20 ms later it starts a new
+one). So the retry is asked under a text of its own, the plain one with a ` #<n>` shell comment, which makes the engine start it
+through `/bin/sh`. Every other poll keeps the plain text and the direct start: a shell in front of `clawd-status` measured 0.5 to 0.8
+ms more per start, which the once-a-second sessions poll would pay for ever (`Backend.dropPoll`, `retryText`).
 Services: every 5 seconds with the GPU while the popup is open, every 30 seconds without it while it is closed, every 60
 seconds without it in quiet mode. Opening the popup polls at once. A Start or Stop is followed by another look after 3
 seconds.
