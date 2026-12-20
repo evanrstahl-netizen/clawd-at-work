@@ -18,6 +18,7 @@ Window {
         styleId: Cfg.style
         sessions: Scn.stations
         popupOpen: false
+        placeClosed: true       // drawn settled, as the popup is when it opens
         skyNow: OfficeLogic.sky(new Date(2026, 11, 19, 12, 30))
     }
 

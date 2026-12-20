@@ -25,6 +25,7 @@ Item {
         backend: be
         popupOpen: be.popupOpen
         officeStyle: "classic"
+        placeClosed: true
     }
 
     // ---- canned documents ----

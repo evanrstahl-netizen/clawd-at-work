@@ -16,6 +16,8 @@ import { sess, NORMAL, STRESS, mulberry32, checkCrowd, spriteBox, hitBox } from 
 const IMAGES = fileURLToPath(new URL('../package/contents/images/', import.meta.url));
 const LEAD_STATIONS = ['think', 'read', 'write', 'bash', 'web', 'meeting', 'waiting', 'ready', 'done', 'error', 'idle'];
 const SUB_STATIONS = ['think', 'read', 'write', 'bash', 'web', 'meeting', 'waiting'];
+// the fewest of the 40 figures of the "forty" scene that a style must draw (the rest is counted, never piled up)
+const MIN_OF_FORTY = { open: 40, classic: 34, wide: 40, floors: 38 };
 
 function placed(sessions, style) {
   return place(figuresOf(sessions, track(undefined, sessions)), style);
@@ -45,7 +47,7 @@ for (const id of STYLE_ORDER) {
 
   test(`${id}: size on the 4 px grid, a room image that exists, windows, lamps, labels, door and badge inside the scene`, () => {
     assert.ok(style.width % 4 === 0 && style.height % 4 === 0, 'the size is on the grid');
-    assert.ok(style.width >= 820 && style.width <= 1280 && style.height >= 400 && style.height <= 640);
+    assert.ok(style.width >= 820 && style.width <= 1280 && style.height >= 400 && style.height <= 672);
     assert.match(style.room, /^[a-z0-9-]+\.svg$/);
     assert.ok(existsSync(IMAGES + style.room), `${style.room} is not in package/contents/images`);
     assert.ok(style.windows.length >= 1);
@@ -81,8 +83,8 @@ for (const id of STYLE_ORDER) {
         assert.ok(z.grow === 1 || z.grow === -1, `${where}: grow`);
         assert.ok(z.rows.length >= 1);
         assert.ok(capacity(z) >= 1, `${where}: capacity`);
-        // the largest zones: the loft's writing benches have 16 places
-        assert.ok(capacity(z) <= 16, `${where}: capacity ${capacity(z)}`);
+        // the largest zones: the loft's writing benches have 30 places
+        assert.ok(capacity(z) <= 32, `${where}: capacity ${capacity(z)}`);
         for (let k = 0; k < capacity(z); k++) {
           const s = slotOf(z, k);
           assert.ok(Number.isInteger(s.cx) && Number.isInteger(s.feet), `${where}: place ${k}`);
@@ -125,8 +127,9 @@ for (const id of STYLE_ORDER) {
     for (const st of LEAD_STATIONS) for (let i = 0; i < capacity(style.zones[st].lead); i++) figs.push(bare(st, 'lead', figs.length));
     for (const st of SUB_STATIONS) for (let i = 0; i < capacity(style.zones[st].sub); i++) figs.push(bare(st, 'sub', figs.length));
     const out = place(figs, style);
-    assert.equal(out.figures.length, Math.min(figs.length, style.maxFigures));
-    assert.equal(out.overflow, Math.max(0, figs.length - style.maxFigures));
+    assert.equal(out.figures.length + out.overflow, figs.length);
+    assert.ok(out.figures.length <= style.maxFigures);
+    assert.ok(out.figures.length >= Math.min(figs.length, style.maxFigures) - 4, `${id}: ${out.figures.length} of ${figs.length} drawn at a full house`);
     checkCrowd(out.figures, style, `${id} full house`);
   });
 
@@ -152,19 +155,21 @@ for (const id of STYLE_ORDER) {
     checkCrowd(out.figures, style, `${id} stress`);
   });
 
-  test(`${id}: 40 figures are all drawn; 41 and more are counted in the badge`, () => {
+  test(`${id}: 40 figures: the room holds them or counts what it cannot; over 40 only the cap is drawn and the rest are counted`, () => {
     const sessions = [];
     for (let i = 0; i < 8; i++) sessions.push(sess('s' + i, 'proj-' + i, ['think', 'read', 'write', 'bash', 'web', 'waiting', 'done', 'idle'][i], { agents: Array.from({ length: 4 }, (_, k) => [['read', 'write', 'bash', 'web', 'think'][(i + k) % 5]]) }));
     const forty = placed(sessions, style);
-    assert.equal(forty.figures.length, 40);
-    assert.equal(forty.overflow, 0);
+    assert.equal(forty.figures.length + forty.overflow, 40);
+    assert.ok(forty.figures.length >= MIN_OF_FORTY[id], `${id}: only ${forty.figures.length} of 40 are drawn`);
+    assert.equal(forty.overflowLeads, 0, 'every lead is drawn');
     checkCrowd(forty.figures, style, `${id} 40`);
     sessions.push(sess('s9', 'proj-9', 'read', { agents: Array.from({ length: 14 }, () => ['read']) }));
     const over = placed(sessions, style);
-    assert.equal(over.figures.length, style.maxFigures);
-    assert.equal(over.overflow, 40 + 15 - style.maxFigures);
+    assert.ok(over.figures.length <= style.maxFigures);
+    assert.equal(over.figures.length + over.overflow, 40 + 15);
+    assert.equal(over.overflowLeads, 0, 'every lead is drawn');
+    assert.equal(over.figures.filter((f) => f.kind === 'lead').length, 9);
     checkCrowd(over.figures, style, `${id} over the cap`);
-    assert.equal(over.figures.filter((f) => f.kind === 'lead').length, 9, 'every lead is drawn');
   });
 
   test(`${id}: seeded random mixes (leads and subagents at every station, some at the door) keep the guarantee`, () => {
@@ -180,6 +185,84 @@ for (const id of STYLE_ORDER) {
         sessions.push(sess('s' + i, 'proj-' + i, stations[Math.floor(rand() * stations.length)], { agents }));
       }
       checkCrowd(placed(sessions, style).figures, style, `${id} mix ${run}`);
+    }
+  });
+
+  // ---- adversarial: whatever is thrown at a style, every figure that is drawn keeps a third of its sprite and of its whole click box
+  // uncovered by the boxes above it (measured on the real boxes, exactly), the rest are counted, and it takes a few milliseconds ----
+
+  function adversarial(label, sessions) {
+    const total = sessions.reduce((n, s) => n + 1 + (s.agents ? s.agents.length : 0), 0);
+    const figs = figuresOf(sessions, track(undefined, sessions));
+    place(figs, style);
+    const t0 = process.hrtime.bigint();
+    const out = place(figs, style);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.equal(out.figures.length + out.overflow, total, `${id} ${label}: every figure is drawn or counted`);
+    assert.equal(out.overflow, out.overflowLeads + out.overflowSubs, `${id} ${label}`);
+    assert.ok(out.figures.length <= style.maxFigures, `${id} ${label}: more than the cap is drawn`);
+    checkCrowd(out.figures, style, `${id} ${label}`);
+    // the leads come before the subagents, and a subagent that asks comes before the others
+    const kinds = out.figures.map((f) => f.kind).join('').replace(/l/g, 'L');
+    assert.ok(/^(lead)*(sub)*$/.test(out.figures.map((f) => f.kind).join('')), `${id} ${label}: order ${kinds}`);
+    assert.ok(ms < 15, `${id} ${label}: place() took ${ms.toFixed(1)} ms`);
+    return out;
+  }
+
+  test(`${id}: adversarial: 40 at one station, every station, as leads and as subagents`, () => {
+    for (const st of LEAD_STATIONS) {
+      adversarial(`40 leads at ${st}`, Array.from({ length: 40 }, (_, i) => sess('l' + i, 'p' + i, st)));
+    }
+    for (const st of SUB_STATIONS) {
+      const activity = st === 'meeting' ? 'brief' : st === 'waiting' ? 'bash' : st;
+      const agents = Array.from({ length: 39 }, () => [activity, st === 'waiting' ? { waiting: true } : {}]);
+      const out = adversarial(`1 lead and 39 subagents at ${st}`, [sess('a', 'p', st === 'meeting' ? 'meeting' : 'idle', { agents, activity: 'none' })]);
+      assert.equal(out.overflowLeads, 0);
+    }
+  });
+
+  test(`${id}: adversarial: 12 leads at the door, with and without company`, () => {
+    const door = Array.from({ length: 12 }, (_, i) => sess('w' + i, 'project-' + i, 'waiting'));
+    adversarial('12 leads at the door', door);
+    adversarial('12 leads at the door with subagents asking beside them', door.map((s, i) => (i < 4 ? { ...sess(s.session_id, s.project, 'waiting', { agents: [['bash', { waiting: true }], ['bash', { waiting: true }]] }) } : s)));
+  });
+
+  test(`${id}: adversarial: three times the capacity of every zone, in one scene and zone by zone`, () => {
+    const figs = [];
+    for (const st of LEAD_STATIONS) for (let i = 0; i < 3 * capacity(style.zones[st].lead); i++) figs.push(bare(st, 'lead', figs.length));
+    for (const st of SUB_STATIONS) for (let i = 0; i < 3 * capacity(style.zones[st].sub); i++) figs.push(bare(st, 'sub', figs.length));
+    const out = place(figs, style);
+    assert.equal(out.figures.length + out.overflow, figs.length);
+    checkCrowd(out.figures, style, `${id} 3x everywhere`);
+    for (const kind of ['lead', 'sub']) {
+      for (const st of kind === 'lead' ? LEAD_STATIONS : SUB_STATIONS) {
+        const n = 3 * capacity(style.zones[st][kind]);
+        const one = place(Array.from({ length: n }, (_, i) => bare(st, kind, i)), style);
+        assert.equal(one.figures.length + one.overflow, n);
+        checkCrowd(one.figures, style, `${id} 3x ${kind} ${st}`);
+        assert.ok(one.figures.length >= capacity(style.zones[st][kind]), `${id} ${kind} ${st}: the capacity is not drawn`);
+      }
+    }
+  });
+
+  test(`${id}: adversarial: seeded biased mixes of up to 12 sessions with up to 12 subagents each`, () => {
+    const stations = LEAD_STATIONS;
+    const activities = ['brief', 'think', 'read', 'write', 'bash', 'web'];
+    const rand = mulberry32(20261221 + id.length * 7);
+    for (let run = 0; run < 60; run++) {
+      // a bias: most sessions and most of their subagents go to one or two places
+      const favourStation = [stations[Math.floor(rand() * stations.length)], stations[Math.floor(rand() * stations.length)]];
+      const favourActivity = [activities[Math.floor(rand() * activities.length)], activities[Math.floor(rand() * activities.length)]];
+      const n = 1 + Math.floor(rand() * 12);
+      const sessions = [];
+      for (let i = 0; i < n; i++) {
+        const agents = [];
+        for (let k = Math.floor(rand() * 13); k > 0; k--) {
+          agents.push([rand() < 0.75 ? favourActivity[k % 2] : activities[Math.floor(rand() * activities.length)], { waiting: rand() < 0.1 }]);
+        }
+        sessions.push(sess('s' + i, 'proj-' + i, rand() < 0.7 ? favourStation[i % 2] : stations[Math.floor(rand() * stations.length)], { agents }));
+      }
+      adversarial(`biased mix ${run} (${n} sessions)`, sessions);
     }
   });
 

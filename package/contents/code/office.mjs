@@ -1,4 +1,4 @@
-// Placement of the figures in the office, and the sky behind the windows.
+// Placement of the figures in the office, the walks between places, and the sky behind the windows.
 //
 // Pure logic for the office in the popup; Office.qml binds it. Plain ECMAScript only: this file is imported from QML (Qt 6 V4
 // engine), so no Node or DOM APIs; named exports only. Which figures there are is figures.mjs's, where they may stand is the
@@ -14,144 +14,208 @@ import { FALLBACK_STATION } from './figures.mjs';
 export const TAG_STRIP = 16;
 export const TAG_GAP = 2;               // the space between a sprite's box and its tag
 export const TAG_HEIGHT = TAG_STRIP - TAG_GAP;
-const TAG_CHIP_ONLY = 14;               // the width of a tag that is a chip alone
-const TAG_SUB_MAX = 44;                 // the widest tag of a subagent
-const TAG_TEXT_X = 15;                  // where the text of a tag starts (the chip is 12 px wide, 1 px from the edge)
-const TAG_PAD_RIGHT = 4;
+export const TAG_CHIP_ONLY = 14;        // the width of a tag that is a chip alone
+export const TAG_LEAD_MAX = 98;         // the widest tag of a lead: its chip and 12 letters of a project's name
+export const TAG_SUB_MAX = 44;          // the widest tag of a subagent
+export const TAG_TEXT_X = 15;           // where the text of a tag starts (the chip is 12 px wide, 1 px from the edge)
+export const TAG_PAD_RIGHT = 4;
 const CHAR_WIDTH = 6.5;                 // px per character of an 11 px label, widest ordinary letters (Office.qml measures the real text)
+const LABEL_CHAR_WIDTH = 5.6;           // and of a station label (11 px text; tst_layout.qml measures the real ones)
 
 // --- crowds ---
 //
-// The k-th figure of a zone stands at the zone's k-th place. A crowd runs out of places, and out of scene at the edges, and
-// clamping every extra Clawd to the edge piled them on one spot. So the figures are placed in order, as a stack: entry 0 is on
-// top (Office.qml gives it the highest z) and each later entry underneath. Each one takes its own place when at least a third
-// of its box stays uncovered by the click boxes of the entries before it (sprite plus name tag strip, as Office.qml's
-// MouseArea sees them), which is also what the first places of a zone always get. When the place does not fit it steps back
-// toward the interior of the scene, 4 px (one grid unit) at a time, and when that row is full it moves to a second row, half
-// a sprite lower or higher (the zone's `grow`). A Clawd keeps its zone's px, so a crowd never changes size. Plain loops on
-// small lists: no allocation of note.
+// The k-th figure of a zone stands at the zone's k-th place. The figures are placed in order, as a stack: entry 0 is on top
+// (Office.qml gives it the highest z) and each later entry underneath. A figure is drawn only where at least a third of its
+// sprite and a third of its whole click box (sprite plus the strip of its name tag, as Office.qml's MouseArea sees it) stay
+// uncovered by the click boxes of the figures before it, so it can always be seen, hovered and clicked, and two never share a
+// spot. It takes its own place when that holds; if not, the nearest spot where it does: sideways toward the middle of the scene
+// 4 px (one grid unit) at a time within `SPAN` steps, then in further rows half a sprite lower or higher (the zone's `grow`),
+// inside the floor it stands on. A figure for which no spot is found within its work budget is not drawn: it is counted in the
+// overflow (the `+N` badge), and the session list has it. A Clawd keeps its zone's px, so a crowd never changes size.
 //
-// The name tags count too: a spot where the Clawd's tag would touch the tag of one placed before it, or a station label, is
-// passed over when another spot of the scan is free of that and meets the third-uncovered rule. (A tag is measured by the
-// widest it can be: Office.qml caps a lead's tag at its sprite plus 6 px and a subagent's at 44 px; the chip alone is 14.)
+// A subagent's name tag counts too: a spot where its tag would touch the tag of a figure placed before it, or a station label, is
+// passed over when another spot of the scan keeps the rule and is clear of both. (A lead is not moved for its tag: its places are
+// the room's, and its tag gives way instead, see `tagMax`.)
 const VISIBLE_SHARE = 1 / 3; // of a Clawd's box that must stay uncovered
 const SCAN_STEP = 4; // px: one grid unit
-const MAX_ROWS = 8; // extra rows tried before the least covered spot is taken
+const SPAN = 40; // steps sideways each way
+const MAX_ROWS = 8; // extra rows tried
+const BUDGET_LEAD = 200; // spots measured for one lead at most (a lead's row is scanned as far as it ever was)
+const BUDGET_SUB = 160; // and for one subagent
 
-function overlaps(a, b) {
-  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-}
+// What is placed so far, as flat lists (module-level scratch: a call allocates nothing per candidate spot)
+let nBoxes = 0;
+const BX0 = [];
+const BY0 = [];
+const BX1 = [];
+const BY1 = [];
+let nTags = 0;
+const TX0 = [];
+const TY0 = [];
+const TX1 = [];
+const TY1 = [];
+const HITS = [];
+const XS = [];
+const YS0 = [];
+const YS1 = [];
 
-// Area of `box` that none of `above` covers (the rectangles of the Clawds drawn on top of it).
-function uncoveredArea(box, above) {
-  const hits = [];
-  for (let i = 0; i < above.length; i++) if (overlaps(box, above[i])) hits.push(above[i]);
-  if (hits.length === 0) return (box.x1 - box.x0) * (box.y1 - box.y0);
-  const xs = [box.x0, box.x1];
-  const ys = [box.y0, box.y1];
-  for (let i = 0; i < hits.length; i++) {
-    xs.push(Math.max(box.x0, Math.min(box.x1, hits[i].x0)), Math.max(box.x0, Math.min(box.x1, hits[i].x1)));
-    ys.push(Math.max(box.y0, Math.min(box.y1, hits[i].y0)), Math.max(box.y0, Math.min(box.y1, hits[i].y1)));
+// The area of [x0, x1] x [y0, y1] that the boxes listed in HITS[0..m) cover (their union, clipped to it).
+function coveredArea(x0, y0, x1, y1, m) {
+  if (m === 0) return 0;
+  if (m === 1) {
+    const i = HITS[0];
+    return (Math.min(x1, BX1[i]) - Math.max(x0, BX0[i])) * (Math.min(y1, BY1[i]) - Math.max(y0, BY0[i]));
   }
-  xs.sort((a, b) => a - b);
-  ys.sort((a, b) => a - b);
-  let area = 0;
-  for (let xi = 0; xi + 1 < xs.length; xi++) {
-    for (let yi = 0; yi + 1 < ys.length; yi++) {
-      const cx = (xs[xi] + xs[xi + 1]) / 2;
-      const cy = (ys[yi] + ys[yi + 1]) / 2;
-      let covered = false;
-      for (let k = 0; k < hits.length && !covered; k++) {
-        covered = cx >= hits[k].x0 && cx < hits[k].x1 && cy >= hits[k].y0 && cy < hits[k].y1;
-      }
-      if (!covered) area += (xs[xi + 1] - xs[xi]) * (ys[yi + 1] - ys[yi]);
+  let nx = 0;
+  for (let k = 0; k < m; k++) {
+    const i = HITS[k];
+    XS[nx++] = Math.max(x0, BX0[i]);
+    XS[nx++] = Math.min(x1, BX1[i]);
+  }
+  for (let a = 1; a < nx; a++) { // insertion sort of the x edges (a handful)
+    const v = XS[a];
+    let b = a - 1;
+    while (b >= 0 && XS[b] > v) {
+      XS[b + 1] = XS[b];
+      b--;
     }
+    XS[b + 1] = v;
+  }
+  let area = 0;
+  for (let s = 0; s + 1 < nx; s++) {
+    const sx0 = XS[s];
+    const sx1 = XS[s + 1];
+    if (sx1 <= sx0) continue;
+    let ny = 0;
+    for (let k = 0; k < m; k++) { // the boxes that cross this strip, as intervals of y, sorted by their start
+      const i = HITS[k];
+      if (BX0[i] > sx0 || BX1[i] < sx1) continue;
+      const a0 = Math.max(y0, BY0[i]);
+      const a1 = Math.min(y1, BY1[i]);
+      let b = ny - 1;
+      while (b >= 0 && YS0[b] > a0) {
+        YS0[b + 1] = YS0[b];
+        YS1[b + 1] = YS1[b];
+        b--;
+      }
+      YS0[b + 1] = a0;
+      YS1[b + 1] = a1;
+      ny++;
+    }
+    let covered = 0;
+    let reach = -Infinity;
+    for (let k = 0; k < ny; k++) {
+      const a0 = Math.max(YS0[k], reach);
+      if (YS1[k] > a0) covered += YS1[k] - a0;
+      if (YS1[k] > reach) reach = YS1[k];
+    }
+    area += (sx1 - sx0) * covered;
   }
   return area;
+}
+
+// Whether the Clawd whose sprite would be at (left, top), `w` x `h`, keeps a third of its sprite and of its box (sprite plus TAG_STRIP) free.
+function seen(left, top, w, h, needSprite, needBox) {
+  const x1 = left + w;
+  const y1 = top + h;
+  const yb = y1 + TAG_STRIP;
+  let m = 0;
+  for (let i = 0; i < nBoxes; i++) if (BX0[i] < x1 && BX1[i] > left && BY0[i] < yb && BY1[i] > top) HITS[m++] = i;
+  if (m === 0) return true;
+  const boxArea = w * (h + TAG_STRIP);
+  // one box that covers more than two thirds of it settles it without the union
+  for (let k = 0; k < m; k++) {
+    const i = HITS[k];
+    if ((Math.min(x1, BX1[i]) - Math.max(left, BX0[i])) * (Math.min(yb, BY1[i]) - Math.max(top, BY0[i])) > boxArea - needBox) return false;
+  }
+  if (boxArea - coveredArea(left, top, x1, yb, m) < needBox) return false;
+  let ms = 0;
+  for (let k = 0; k < m; k++) { // the boxes that touch the sprite: the first of them too, in the list
+    const i = HITS[k];
+    if (BY0[i] < y1) HITS[ms++] = i;
+  }
+  return ms === 0 || w * h - coveredArea(left, top, x1, y1, ms) >= needSprite;
 }
 
 // The widest a figure's tag can be, by what Office.qml caps it at and by the length of its label.
 function tagWidth(f, px, chipOnly) {
   if (f.kind === 'sub' && chipOnly) return TAG_CHIP_ONLY;
-  const cap = f.kind === 'lead' ? Math.min(98, SPRITE_WIDTH * px + 6) : TAG_SUB_MAX;
+  const cap = f.kind === 'lead' ? TAG_LEAD_MAX : TAG_SUB_MAX;
   return Math.min(cap, Math.ceil(TAG_TEXT_X + CHAR_WIDTH * String(f.label).length + TAG_PAD_RIGHT));
 }
 
-// The rectangle a tag takes under a sprite whose box starts at (left, top), `gap` px larger on every side.
-function tagRect(left, top, px, width, gap) {
-  const w = SPRITE_WIDTH * px;
-  const x0 = left + Math.round((w - width) / 2);
-  const y0 = top + SPRITE_HEIGHT * px + TAG_GAP;
-  return { x0: x0 - gap, y0: y0 - gap, x1: x0 + width + gap, y1: y0 + TAG_HEIGHT + gap };
-}
-
-// The rectangles of a style's station labels (a label's width is estimated, 5.6 px a character of an 11 px label: tst_layout.qml measures the real ones).
+// The rectangles of a style's station labels (a label's width is estimated: tst_layout.qml measures the real ones).
 function labelRects(style) {
   const out = [];
   for (let i = 0; i < style.labels.length; i++) {
     const l = style.labels[i];
-    out.push({ x0: l.x, y0: l.y, x1: l.x + Math.ceil(l.text.length * 5.6), y1: l.y + 13 });
+    out.push({ x0: l.x, y0: l.y, x1: l.x + Math.ceil(l.text.length * LABEL_CHAR_WIDTH), y1: l.y + 13 });
   }
   return out;
 }
 
-// Where the Clawd with its place at `slot` (a left edge already inside the scene) and `top` goes, given the click boxes in
-// `above` (each one sprite plus TAG_STRIP). A third of this Clawd's sprite and a third of its own click box must stay free.
-// `tags` are the tags placed before (2 px larger each way) and `labels` the station labels; a spot that also keeps this Clawd's
-// tag (`tagW` wide) clear of both is taken first, and the first spot that only meets the area rule when there is none.
-function findSpot(slot, top, px, maxLeft, above, tags, labels, tagW, style, grow, band) {
+// Whether a tag `width` wide under a sprite at (left, top) touches a placed tag (2 px apart at least) or a label.
+function tagClear(left, top, px, width, labels) {
+  const w = SPRITE_WIDTH * px;
+  const x0 = left + Math.round((w - width) / 2);
+  const y0 = top + SPRITE_HEIGHT * px + TAG_GAP;
+  const x1 = x0 + width;
+  const y1 = y0 + TAG_HEIGHT;
+  for (let i = 0; i < nTags; i++) if (TX0[i] < x1 + 2 && TX1[i] > x0 - 2 && TY0[i] < y1 + 2 && TY1[i] > y0 - 2) return false;
+  for (let i = 0; i < labels.length; i++) {
+    const l = labels[i];
+    if (l.x0 < x1 && l.x1 > x0 && l.y0 < y1 && l.y1 > y0) return false;
+  }
+  return true;
+}
+
+// Where the figure with its place at `slot` (a left edge already inside the scene) and `top` goes, or null: a spot where it
+// keeps its third (see above). `avoidTags` (a subagent) prefers, among such spots, one whose tag (`tagW` wide) touches no tag
+// or label; the first spot that keeps the third but not that is the second choice, when the budget runs out.
+function findSpot(slot, top, px, maxLeft, avoidTags, labels, tagW, style, grow, band, budget) {
   const w = SPRITE_WIDTH * px;
   const h = SPRITE_HEIGHT * px;
-  const need = w * h * VISIBLE_SHARE; // of the sprite
-  const needBox = w * (h + TAG_STRIP) * VISIBLE_SHARE; // of the whole click box
+  const needSprite = w * h * VISIBLE_SHARE;
+  const needBox = w * (h + TAG_STRIP) * VISIBLE_SHARE;
   const rowShift = grow * (h / 2); // toward the free band between the rows
   const inward = slot * 2 > maxLeft ? -1 : 1; // toward the middle of the scene
-  const taken = {};
-  for (let i = 0; i < above.length; i++) taken[above[i].x0 + ',' + above[i].y0] = true;
-
-  let best = null; // the least covered free spot, if nothing reaches `need`
-  let fits = null; // the first spot that reaches `need` but whose tag touches another tag or a label
+  let left = 0;
+  let second = false;
+  let secondLeft = 0;
+  let secondTop = 0;
   for (let r = 0; r <= MAX_ROWS; r++) {
     const y = top + r * rowShift;
-    if (y < 0 || y + h > style.height) break;
-    // The name tag must stay in the scene too (every zone's own row leaves room for it).
-    if (y + h + TAG_STRIP > style.height) break;
+    if (y < 0 || y + h + TAG_STRIP > style.height) break; // the name tag must stay in the scene too
     if (r > 0 && (y + FEET_ROW * px < band.min || y + FEET_ROW * px > band.max)) break; // stays on its floor
-    const lefts = [slot];
-    for (let d = SCAN_STEP; slot + inward * d >= 0 && slot + inward * d <= maxLeft; d += SCAN_STEP) lefts.push(slot + inward * d);
-    for (let d = SCAN_STEP; slot - inward * d >= 0 && slot - inward * d <= maxLeft; d += SCAN_STEP) lefts.push(slot - inward * d);
-    for (let i = 0; i < lefts.length; i++) {
-      if (taken[lefts[i] + ',' + y]) continue;
-      const sprite = uncoveredArea({ x0: lefts[i], y0: y, x1: lefts[i] + w, y1: y + h }, above);
-      const box = uncoveredArea({ x0: lefts[i], y0: y, x1: lefts[i] + w, y1: y + h + TAG_STRIP }, above);
-      if (sprite >= need && box >= needBox) {
-        const mine = tagRect(lefts[i], y, px, tagW, 0);
-        let clear = true;
-        for (let k = 0; k < tags.length && clear; k++) clear = !overlaps(mine, tags[k]);
-        for (let k = 0; k < labels.length && clear; k++) clear = !overlaps(mine, labels[k]);
-        if (clear) return { left: lefts[i], top: y };
-        if (fits === null) fits = { left: lefts[i], top: y };
-        continue;
+    for (let d = 0; d <= 2 * SPAN; d++) {
+      // 0, +1, +2 ... toward the middle, then the other way: slot, slot + inward 4, ..., slot - inward 4, ...
+      const step = d <= SPAN ? d : d - SPAN;
+      if (d > SPAN) left = slot - inward * step * SCAN_STEP;
+      else left = slot + inward * step * SCAN_STEP;
+      if (left < 0 || left > maxLeft) continue;
+      if (budget-- <= 0) return second ? { left: secondLeft, top: secondTop } : null;
+      if (!seen(left, y, w, h, needSprite, needBox)) continue;
+      if (!avoidTags || tagClear(left, y, px, tagW, labels)) return { left: left, top: y };
+      if (!second) {
+        second = true;
+        secondLeft = left;
+        secondTop = y;
       }
-      const score = Math.min(sprite / need, box / needBox); // 1 or more means both shares are met
-      if (best === null || score > best.area) best = { left: lefts[i], top: y, area: score };
     }
   }
-  if (fits !== null) return fits;
-  if (best !== null) return { left: best.left, top: best.top };
-  return { left: slot, top: top }; // a scene too small for even one row: nothing better exists
+  return second ? { left: secondLeft, top: secondTop } : null;
 }
 
 // The floor (a band of the style) a place with its feet at `feet` is on: the first whose range holds it, else the nearest.
-function bandOf(style, feet) {
-  let best = style.bands[0];
+function bandIndex(style, feet) {
+  let best = 0;
   let gap = Infinity;
   for (let i = 0; i < style.bands.length; i++) {
     const b = style.bands[i];
     const d = feet < b.min ? b.min - feet : feet > b.max ? feet - b.max : 0;
     if (d < gap) {
       gap = d;
-      best = b;
+      best = i;
     }
   }
   return best;
@@ -167,13 +231,15 @@ function zoneOf(style, station, kind) {
 }
 
 // figures: the list from figures.mjs's figuresOf(); style: a style of styles.mjs or its id. Returns
-//   { figures, overflow, chipOnly }
+//   { figures, overflow, overflowLeads, overflowSubs, chipOnly }
 // `figures` has one entry per figure drawn, the first on top (it gets the highest z): the leads in the order given, then the
 // subagents whose session asks for a permission first, then the other subagents in the order given. Each is
-//   { key, kind, sid, agentId, station, pose, scarf, label, project, letter, accent, left, top, px, z, tagMode }
-// where left and top are the sprite's corner in the scene and `tagMode` is 'full' (the tag says the label) or 'chip' (the tag
-// is the chip alone: a subagent's tag in a crowded scene). `overflow` is how many figures are left out because the style draws
-// at most `maxFigures`; `chipOnly` says whether the scene counts as crowded.
+//   { key, kind, sid, agentId, station, pose, scarf, label, project, letter, accent, left, top, px, z, tagMode, tagMax }
+// where left and top are the sprite's corner in the scene, `tagMode` is 'full' (the tag says the label) or 'chip' (the tag is
+// the chip alone: a subagent's tag in a crowded scene) and `tagMax` is how wide its tag may be so that it touches no tag beside it.
+// `overflow` is how many figures are not drawn (`overflowLeads` of them leads, `overflowSubs` subagents): the style draws at most
+// `maxFigures`, and a figure that has no spot where a third of it stays uncovered is left out. Leads are placed first, so they are
+// left out only when the leads alone fill the room; a subagent whose session asks for a permission is left out last.
 export function place(figures, style, options) {
   const st = typeof style === 'string' || style === undefined || style === null ? styleOf(style) : style;
   const threshold = options && isFinite(Number(options.crowdThreshold)) ? Number(options.crowdThreshold) : officeTheme.crowdThreshold;
@@ -187,16 +253,20 @@ export function place(figures, style, options) {
     else others.push(list[i]);
   }
   const ordered = leads.concat(asking, others);
-  const drawn = ordered.length > st.maxFigures ? ordered.slice(0, st.maxFigures) : ordered;
-  const chipOnly = drawn.length > threshold;
+  const candidates = ordered.length > st.maxFigures ? ordered.slice(0, st.maxFigures) : ordered;
+  const chipOnly = candidates.length > threshold;
+  let hiddenLeads = 0;
+  for (let i = candidates.length; i < ordered.length; i++) if (ordered[i].kind === 'lead') hiddenLeads++;
 
   const used = {}; // station + kind -> how many figures already stand in that zone
-  const above = []; // click boxes of the entries placed so far
-  const tags = []; // their tags, 2 px larger each way
   const labels = labelRects(st);
+  nBoxes = 0;
+  nTags = 0;
   const out = [];
-  for (let i = 0; i < drawn.length; i++) {
-    const f = drawn[i];
+  const centres = [];
+  let refusedLeads = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const f = candidates[i];
     const at = zoneOf(st, f.station, f.kind);
     const z = at.zone;
     const n = used[at.name] || 0;
@@ -206,18 +276,122 @@ export function place(figures, style, options) {
     const maxLeft = Math.max(0, st.width - w);
     const left0 = Math.max(0, Math.min(slot.cx - w / 2, maxLeft));
     const tagW = tagWidth(f, slot.px, chipOnly);
-    const spot = findSpot(left0, slot.feet - FEET_ROW * slot.px, slot.px, maxLeft, above, tags, labels, tagW, st, z.grow, bandOf(st, slot.feet));
-    tags.push(tagRect(spot.left, spot.top, slot.px, tagW, 2));
+    const spot = findSpot(left0, slot.feet - FEET_ROW * slot.px, slot.px, maxLeft, f.kind === 'sub', labels, tagW, st, z.grow,
+                          st.bands[bandIndex(st, slot.feet)], f.kind === 'lead' ? BUDGET_LEAD : BUDGET_SUB);
+    if (spot === null) {
+      if (f.kind === 'lead') refusedLeads++;
+      continue;
+    }
     // The click box, not just the sprite: the name tag strip below it takes clicks too.
-    above.push({ x0: spot.left, y0: spot.top, x1: spot.left + w, y1: spot.top + SPRITE_HEIGHT * slot.px + TAG_STRIP });
+    BX0[nBoxes] = spot.left;
+    BY0[nBoxes] = spot.top;
+    BX1[nBoxes] = spot.left + w;
+    BY1[nBoxes] = spot.top + SPRITE_HEIGHT * slot.px + TAG_STRIP;
+    nBoxes++;
+    const tx0 = spot.left + Math.round((w - tagW) / 2);
+    TX0[nTags] = tx0;
+    TX1[nTags] = tx0 + tagW;
+    TY0[nTags] = spot.top + SPRITE_HEIGHT * slot.px + TAG_GAP;
+    TY1[nTags] = TY0[nTags] + TAG_HEIGHT;
+    nTags++;
+    centres.push(spot.left + w / 2);
     out.push({
       key: f.key, kind: f.kind, sid: f.sid, agentId: f.agentId, station: f.station, pose: f.pose, scarf: f.scarf, label: f.label,
       project: f.project, letter: f.letter, accent: f.accent,
-      left: spot.left, top: spot.top, px: slot.px, z: drawn.length - i,
-      tagMode: f.kind === 'sub' && chipOnly ? 'chip' : 'full',
+      left: spot.left, top: spot.top, px: slot.px, z: 0, tagMode: f.kind === 'sub' && chipOnly ? 'chip' : 'full', tagMax: 0, natural: tagW,
     });
   }
-  return { figures: out, overflow: ordered.length - drawn.length, chipOnly: chipOnly };
+  // z: the first on top. The tag room: how wide each tag may be so that no two tags beside each other touch (2 px apart at least). A
+  // subagent's tag is at most as wide as its label needs (digits are narrower than the estimate), a lead's at most 98 px; two tags on
+  // one line whose widest would touch give way: two subagents or two leads each to the distance between their middles less 2 px, and
+  // a lead to what a subagent's tag leaves it.
+  const n = out.length;
+  const room = [];
+  for (let i = 0; i < n; i++) {
+    const f = out[i];
+    f.z = n - i;
+    room.push(f.tagMode === 'chip' ? TAG_CHIP_ONLY : f.kind === 'lead' ? TAG_LEAD_MAX : Math.min(TAG_SUB_MAX, f.natural));
+  }
+  for (let mixed = 0; mixed < 2; mixed++) { // first the pairs of one kind, then a lead beside a subagent
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = out[i];
+        const b = out[j];
+        if ((a.kind !== b.kind) !== (mixed === 1)) continue;
+        const ya = a.top + SPRITE_HEIGHT * a.px + TAG_GAP;
+        const yb = b.top + SPRITE_HEIGHT * b.px + TAG_GAP;
+        if (yb >= ya + TAG_HEIGHT + 2 || yb + TAG_HEIGHT + 2 <= ya) continue; // not on the same line
+        const dx = Math.abs(centres[i] - centres[j]);
+        if ((room[i] + room[j]) / 2 + 2 <= dx) continue; // their tags fit as they are
+        if (mixed === 0) {
+          room[i] = Math.min(room[i], Math.max(TAG_CHIP_ONLY, Math.floor(dx - 2)));
+          room[j] = Math.min(room[j], Math.max(TAG_CHIP_ONLY, Math.floor(dx - 2)));
+        } else {
+          const lead = a.kind === 'lead' ? i : j;
+          const sub = a.kind === 'lead' ? j : i;
+          room[lead] = Math.max(TAG_CHIP_ONLY, Math.min(room[lead], Math.floor(2 * (dx - 2) - room[sub])));
+          if ((room[lead] + room[sub]) / 2 + 2 > dx) { // still too near: the subagent's tag is its chip alone, the lead's what is left
+            room[sub] = TAG_CHIP_ONLY;
+            room[lead] = Math.max(TAG_CHIP_ONLY, Math.min(room[lead], Math.floor(2 * (dx - 2) - TAG_CHIP_ONLY)));
+          }
+        }
+      }
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    out[i].tagMax = room[i];
+    delete out[i].natural;
+  }
+  const hiddenSubs = ordered.length - out.length - hiddenLeads - refusedLeads;
+  return { figures: out, overflow: ordered.length - out.length, overflowLeads: hiddenLeads + refusedLeads, overflowSubs: hiddenSubs, chipOnly: chipOnly };
+}
+
+// --- walks ---
+//
+// A walk from one spot to another is a straight line, unless the style has a lift (`style.lift`: { cx, feet: [one per band] }) and
+// the two spots are on different floors: then the Clawd walks to the lift on its floor, rides it (a straight move in the shaft) to
+// the other floor and walks out to its spot. `from` and `to` are sprite corners { left, top }; `px` is the size it will have.
+// Returns the points to go through in order, the last one being `to`: [{ left, top, ride }], `ride` true for the move in the shaft.
+export function route(style, from, to, px) {
+  const st = typeof style === 'string' || style === undefined || style === null ? styleOf(style) : style;
+  const direct = [{ left: to.left, top: to.top, ride: false }];
+  if (!st.lift || st.bands.length < 2) return direct;
+  const a = bandIndex(st, from.top + FEET_ROW * px);
+  const b = bandIndex(st, to.top + FEET_ROW * px);
+  if (a === b) return direct;
+  const left = st.lift.cx - 12 * px;
+  return [
+    { left: left, top: st.lift.feet[a] - FEET_ROW * px, ride: false },
+    { left: left, top: st.lift.feet[b] - FEET_ROW * px, ride: true },
+    { left: to.left, top: to.top, ride: false },
+  ];
+}
+
+// The station labels to show when the office is drawn at `zoom` (1, 0.75 or 0.5). The labels are text at their own size, laid at
+// the scaled places, so at a smaller zoom they come closer together: below 0.75 none is shown, at 0.75 a label that would touch
+// one before it (by its estimated width) is left out. At 1 they are all there. Returns [{ x, y, text }] in the style's coordinates.
+export function labelsAt(style, zoom) {
+  const st = typeof style === 'string' || style === undefined || style === null ? styleOf(style) : style;
+  const z = Number(zoom);
+  if (!(z < 1)) return st.labels;
+  if (z < 0.75) return [];
+  const shown = [];
+  const sorted = st.labels.slice().sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  for (let i = 0; i < sorted.length; i++) {
+    const l = sorted[i];
+    const x0 = l.x * z;
+    const x1 = x0 + Math.ceil(l.text.length * LABEL_CHAR_WIDTH);
+    const y0 = l.y * z;
+    let clear = true;
+    for (let k = 0; k < shown.length && clear; k++) {
+      const o = shown[k];
+      const ox0 = o.x * z;
+      const ox1 = ox0 + Math.ceil(o.text.length * LABEL_CHAR_WIDTH);
+      clear = !(ox0 < x1 + 6 && ox1 + 6 > x0 && Math.abs(o.y * z - y0) < 13);
+    }
+    if (clear) shown.push(l);
+  }
+  return st.labels.filter((l) => shown.indexOf(l) >= 0);
 }
 
 // The window's sky for the local time of `date` (now when omitted). Values are the

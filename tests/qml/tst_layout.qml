@@ -52,6 +52,7 @@ Item {
         backend: fake
         popupOpen: false     // closed: no walking, so every item stands where the layout put it
         officeStyle: "classic"      // the room these tests measure; tst_styles.qml is for the others
+        placeClosed: true           // the Clawds stand where they are placed even with the popup closed (a closed popup places nothing)
     }
 
     // An office of its own, below the popup and outside the window: the style tests set its style and its sessions
@@ -61,6 +62,7 @@ Item {
         x: 0
         y: 1520
         popupOpen: false
+        placeClosed: true
     }
 
     // ---- the mock scenes (made-up projects, the colours of accounts.default.json) ----
@@ -353,7 +355,8 @@ Item {
                 verify(text.x >= chip.x + chip.width, "the text of " + c.key + " starts at " + text.x + ", the chip ends at " + (chip.x + chip.width));
                 verify(text.x + text.width <= tag.width, "the text of " + c.key + " leaves its tag");
                 verify(!text.truncated || c.shortName.length > 7, "text of " + c.key + " is cut: " + c.shortName);
-                verify(tag.width <= (c.kind === "lead" ? Math.min(98, c.spriteW + 6) : 44), "tag of " + c.key + " is " + tag.width + " wide");
+                verify(tag.width <= c.tagMax, "tag of " + c.key + " is " + tag.width + " wide, its room is " + c.tagMax);
+                verify(c.tagMax <= (c.kind === "lead" ? 98 : 44), "tagMax of " + c.key + ": " + c.tagMax);
                 compare(tag.x, Math.round((c.spriteW - tag.width) / 2), "tag of " + c.key + " is centred under its Clawd");
                 // the chip says the session's letter, on the session's accent
                 compare(collect(chip, function (it) { return it.objectName === "clawdChipText"; })[0].text, c.letter);
@@ -402,7 +405,7 @@ Item {
             const gpu = one("gpuRow").mapToItem(popup, 0, 0);
             const sum = summary.mapToItem(popup, 0, 0);
             verify(gpu.x >= sum.x + summary.implicitWidth + 12, "the GPU line is " + gpu.x + ", the summary ends at " + (sum.x + summary.implicitWidth));
-            verify(gpu.x + one("gpuRow").width <= Theme.sizes.card - Theme.gaps.card + 0.5, "the GPU line leaves the card");
+            verify(gpu.x + one("gpuRow").width <= popup.implicitWidth - Theme.gaps.card + 0.5, "the GPU line leaves the card");
             // on one line: the centres are within a pixel of each other
             verify(Math.abs((gpu.y + one("gpuRow").height / 2) - (sum.y + summary.height / 2)) <= 1);
         }
@@ -818,15 +821,25 @@ Item {
             compare(tags.join(), [String(Theme.colors.tagSelected), String(Theme.colors.tagSelected)].join());
         }
 
-        function test_more_figures_than_the_style_holds_show_a_plus_n_badge_and_the_list_still_has_every_session() {
+        function test_more_figures_than_the_room_holds_show_a_more_badge_and_the_list_still_has_every_session() {
             const list = [];
             for (let i = 0; i < 4; i++) list.push(withAgents(session("o" + i, "proj-" + i, "working", ["think", "read", "write", "bash"][i]), Array.from({ length: 12 }, function (_, k) { return [["read", "write", "bash", "web"][k % 4]]; })));
             show(list);
-            compare(named("clawd").length, 40);
+            const drawn = named("clawd").length;
+            verify(drawn <= 40, "no more than 40 are drawn: " + drawn);
+            verify(drawn >= 30, "the room holds most of them: " + drawn);
             const badge = one("overflowBadge");
             verify(badge.visible);
-            compare(one("overflowText").text, "+" + (4 + 48 - 40));
+            const over = 4 + 48 - drawn;
+            compare(one("overflowText").text, "+" + over + " more · see the list");
+            // the tooltip says what is hidden: how many, which kind, and where to find them
+            const said = over + " more Clawds are not drawn, because the office has no room left for them (0 sessions, " + over + " subagents). The session list has every session.";
+            compare(one("office").overflowText, said);
+            compare(badge.Accessible.name, said);
+            const tips = badge.data.filter(function (it) { return it.objectName === "overflowTip" || (it.data && it.data.some && it.data.some(function (d) { return d.objectName === "overflowTip"; })); });
+            verify(tips.length >= 1, "the badge has its tooltip");
             compare(named("rowHeader").length, 4, "the list has every session");
+            compare(named("clawd").filter(function (c) { return c.kind === "lead"; }).length, 4, "every lead is drawn");
             verify(badge.x + badge.width <= one("office").width && badge.y + badge.height <= one("office").height);
             show(root.agentScene);
             compare(one("overflowBadge").visible, false);
@@ -901,6 +914,210 @@ Item {
             show([]);
             compare(named("clawd").length, 0);
             popup.popupOpen = false;
+        }
+
+        // ---- odd data does not stop the office ----
+
+        function test_an_agents_list_with_null_and_other_odd_entries_leaves_the_office_alive() {
+            const odd = session("odd", "odd-agents", "working", "think", { activity: "think" });
+            odd.agents = [null, 5, "x", {}, [], undefined, { id: { not: "text" }, activity: ["read"] }];
+            odd.subagents = 7;
+            const huge = session("huge", "ten-thousand", "working", "read", { activity: "read" });
+            huge.agents = Array.from({ length: 10000 }, function () { return null; });
+            const healthy = withAgents(session("fine", "healthy", "working", "write", { activity: "write" }), [["read"], ["bash"]]);
+            const t0 = Date.now();
+            show([odd, huge, healthy]);
+            verify(Date.now() - t0 < 3000, "ten thousand entries took " + (Date.now() - t0) + " ms");
+            const by = {};
+            named("clawd").forEach(function (c) { by[c.sid] = (by[c.sid] || 0) + 1; });
+            compare(by.fine, 3, "the healthy session: its lead and two subagents");
+            compare(by.huge, 1, "no agent in a list of nulls");
+            verify(by.odd >= 1, "the odd session has its lead");
+            // and it goes on: the next poll is read and placed
+            healthy.station = "read";
+            healthy.activity = "read";
+            show([odd, huge, healthy]);
+            const lead = named("clawd").filter(function (c) { return c.key === "L:fine"; })[0];
+            verify(lead !== undefined);
+            // the rows of the list are there, with their counts
+            compare(named("rowHeader").length, 3);
+        }
+
+        // ---- a Clawd that is leaving goes when its time is up, whatever the others do ----
+
+        function leavingNow() {
+            return named("clawd").filter(function (c) { return c.leaving; });
+        }
+
+        function test_under_steady_churn_each_leaving_clawd_goes_after_its_own_time() {
+            popup.popupOpen = true;
+            const ids = [];
+            const mk = function (n) {
+                return withAgents(session("ch", "churn", "working", "read", { activity: "read" }), Array.from({ length: n }, function () { return ["read"]; }));
+            };
+            show([mk(8)]);
+            compare(named("clawd").length, 9);
+            // one subagent finishes every 600 ms: sooner than the 2.3 s it is given to walk out, so for a time several are on their way
+            const left = [];
+            const t0 = Date.now();
+            for (let n = 7; n >= 2; n--) {
+                show([mk(n)]);
+                left.push(Date.now());
+                wait(600 - 50);
+            }
+            verify(leavingNow().length >= 2, "several leave at the same time: " + leavingNow().length);
+            // none stays beyond its time because another one left after it
+            tryVerify(function () { return leavingNow().length === 0; }, Theme.office.leaveMs + 1500);
+            const gone = Date.now() - left[left.length - 1];
+            verify(gone <= Theme.office.leaveMs + 1500, "the last was gone after " + gone + " ms");
+            compare(named("clawd").length, 3, "the lead and the two subagents that stayed");
+            // the oldest went at its own time: while later ones were still leaving, it was not waiting for them
+            popup.popupOpen = false;
+        }
+
+        function test_at_most_twelve_clawds_are_leaving_at_once() {
+            popup.popupOpen = true;
+            const mk = function (n) {
+                return withAgents(session("many", "many", "working", "read", { activity: "read" }), Array.from({ length: n }, function () { return ["read"]; }));
+            };
+            show([mk(30)]);
+            const drawn = named("clawd").length;
+            verify(drawn >= 20, "the room holds a good many of them: " + drawn);
+            show([mk(2)]);
+            verify(leavingNow().length <= 12, "leaving: " + leavingNow().length);
+            verify(leavingNow().length >= 10, "most of them walk out: " + leavingNow().length);
+            tryVerify(function () { return leavingNow().length === 0; }, Theme.office.leaveMs + 1500);
+            popup.popupOpen = false;
+        }
+
+        // ---- nothing is placed while the popup is closed ----
+
+        function test_a_closed_popup_places_nothing_and_an_opening_places_everything_once_with_no_walk() {
+            const closed = createTemporaryObject(closedOfficeComponent, root, { x: 0, y: 1800 });
+            closed.sessions = root.agentScene;
+            wait(30);
+            compare(collect(closed, function (it) { return it.objectName === "clawd"; }).length, 0, "nothing is placed while it is closed");
+            // the letters are kept all the same
+            compare(closed.book.letters["$n1"], 0);
+            closed.sessions = root.stressScene;
+            wait(30);
+            compare(collect(closed, function (it) { return it.objectName === "clawd"; }).length, 0);
+            compare(closed.stale, true);
+            // it opens: every Clawd is there, where it belongs, and none walks
+            closed.popupOpen = true;
+            wait(30);
+            const here = collect(closed, function (it) { return it.objectName === "clawd"; });
+            compare(here.length, 30);
+            const at = here.map(function (c) { return c.key + "@" + c.x + "," + c.y; }).sort();
+            wait(200);
+            compare(collect(closed, function (it) { return it.objectName === "clawd"; }).map(function (c) { return c.key + "@" + c.x + "," + c.y; }).sort().join(), at.join(), "a Clawd moved after the opening");
+            compare(closed.stale, false);
+            // and it closes and the sessions change: still nothing is placed, and the next opening shows the new scene
+            closed.popupOpen = false;
+            closed.sessions = root.agentScene;
+            wait(30);
+            compare(closed.stale, true);
+            compare(collect(closed, function (it) { return it.objectName === "clawd"; }).length, 30, "what was there stays until it opens");
+            closed.popupOpen = true;
+            wait(30);
+            compare(collect(closed, function (it) { return it.objectName === "clawd"; }).length, 13);
+            closed.destroy();
+        }
+
+        Component {
+            id: closedOfficeComponent
+            Office {
+                popupOpen: false
+                styleId: "classic"
+            }
+        }
+
+        // ---- the count of agents is in one column ----
+
+        function test_the_agent_count_is_at_the_same_x_in_every_row() {
+            show(root.agentScene);
+            const counts = named("rowAgentCount").filter(function (c) { return c.visible; });
+            compare(counts.length, 4);
+            const xs = counts.map(function (c) { return c.mapToItem(popup, 0, 0).x; });
+            for (let i = 1; i < xs.length; i++) compare(xs[i], xs[0], "row " + i);
+            compare(counts[0].width, Theme.sizes.colAgents);
+            // and it ends where the state column starts, less the gap
+            const state = named("rowState")[0].mapToItem(popup, 0, 0).x;
+            compare(xs[0] + Theme.sizes.colAgents + Theme.gaps.large, state);
+            // the state column is the theme's width, whatever the detail says
+            for (const s of named("rowState")) compare(s.width, Theme.sizes.colState);
+        }
+
+        // ---- a name tag has room for a name of 12 letters beside its chip ----
+
+        function test_a_tag_shows_a_name_of_twelve_letters_beside_its_chip_in_every_style() {
+            for (const id of root.styleIds) {
+                solo.styleId = id;
+                solo.sessions = [];
+                wait(20);
+                for (const name of ["sketchbooks1", "my-project", "documentatio"]) {
+                    for (const station of ["think", "bash", "done", "idle"]) {
+                        solo.sessions = [session("t1", name, "working", station, { activity: station === "think" || station === "bash" ? station : "none", state: station === "done" || station === "idle" ? station : "working" })];
+                        wait(20);
+                        const lead = collect(solo, function (it) { return it.objectName === "clawd"; })[0];
+                        const text = collect(lead, function (it) { return it.objectName === "tagText"; })[0];
+                        verify(!text.truncated, id + " " + station + ": '" + name + "' is cut to '" + text.text + "' (room " + lead.tagMax + ")");
+                    }
+                }
+            }
+        }
+
+        // ---- Two floors: between floors a Clawd goes by the lift ----
+
+        function test_a_clawd_that_changes_floor_walks_to_the_lift_rides_it_and_walks_out() {
+            solo.styleId = "floors";
+            solo.sessions = [];
+            solo.popupOpen = true;
+            const lead = session("fl", "lifter", "working", "meeting", { activity: "think" });
+            const asBriefed = withAgents(lead, [["brief"]]);
+            solo.sessions = [asBriefed];
+            wait(60);
+            const mine = function () { return collect(solo, function (it) { return it.objectName === "clawd" && it.kind === "sub"; })[0]; };
+            const sub = mine();
+            const start = { x: sub.x, y: sub.y };
+            const at = solo.style.lift;
+            verify(sub.y > 400, "the briefed subagent is on the ground floor: y " + sub.y);
+            // the agent reads: it belongs in the loft now
+            const reading = withAgents(Object.assign({}, lead, { station: "think" }), [["read"]]);
+            solo.sessions = [reading];
+            const samples = [];
+            const t0 = Date.now();
+            while (Date.now() - t0 < Theme.office.walkMs + Theme.office.rideMs + 400) {
+                const c = mine();
+                samples.push({ x: c.x, y: c.y, feet: c.y + 15 * c.spx, w: 24 * c.spx });
+                wait(50);
+            }
+            const target = mine();
+            const bands = solo.style.bands;
+            const inShaft = function (s) { return s.x >= at.cx - 12 * 2 - 2 && s.x + s.w <= at.cx + 12 * 2 + 2; };
+            const onFloor = function (s) { return bands.some(function (b) { return s.feet >= b.min - 8 && s.feet <= b.max + 8; }); };
+            let rode = false;
+            for (const s of samples) {
+                verify(inShaft(s) || onFloor(s), "a Clawd in the air outside the lift at (" + s.x + ", " + s.y + "), feet " + s.feet);
+                if (inShaft(s) && s.feet > bands[0].max + 20 && s.feet < bands[1].min - 20) rode = true;
+            }
+            verify(rode, "it was seen between the floors, in the shaft");
+            verify(target.y < 250, "it arrived in the loft: y " + target.y);
+            // the other way round, from the loft to the ground floor
+            const back = withAgents(Object.assign({}, lead, { station: "meeting" }), [["brief"]]);
+            solo.sessions = [back];
+            let crossed = false;
+            const t1 = Date.now();
+            while (Date.now() - t1 < Theme.office.walkMs + Theme.office.rideMs + 400) {
+                const c = mine();
+                const s = { x: c.x, y: c.y, feet: c.y + 15 * c.spx, w: 24 * c.spx };
+                verify(inShaft(s) || onFloor(s), "a Clawd in the air outside the lift at (" + s.x + ", " + s.y + ")");
+                if (inShaft(s) && s.feet > bands[0].max + 20 && s.feet < bands[1].min - 20) crossed = true;
+                wait(50);
+            }
+            verify(crossed, "it rode down too");
+            verify(mine().y > 400, "and arrived on the ground floor");
+            solo.popupOpen = false;
         }
 
         // the minute-long sky timer, the agents of a lead that is not in the list, and a session with an `agents` key that is empty

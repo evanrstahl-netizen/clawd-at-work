@@ -123,13 +123,13 @@ def build_wide():
 
 
 def build_floors():
-    """Two floors: the shipped room on the ground floor (leads), a 240 px loft above it (subagents), a lift tower on the right.
-    872 x 640."""
-    r = Room("floors", 218, 160)
+    """Two floors: the shipped room on the ground floor (leads), a 272 px loft above it (subagents), a lift tower on the right.
+    872 x 672."""
+    r = Room("floors", 218, 168)
     s = r.svg
-    GY = 60                     # the ground floor starts here (units); its y positions are the shipped room's + 60
-    # --- the loft: 205 x 57 units, wall 24, floor 33 ---
-    r.shell(0, 205, 102.5, y0=0, wall_h=24, floor_h=33, lamps=(44, 100, 150))
+    GY = 68                     # the ground floor starts here (units); its y positions are the shipped room's + 68
+    # --- the loft: 205 x 65 units, wall 24, floor 41 (the benches stand at the back, a second row of writers in front of them) ---
+    r.shell(0, 205, 102.5, y0=0, wall_h=24, floor_h=41, lamps=(44, 100, 150))
     s.rect(0, 0, 205, 1, "#1a1d22")
     r.ribbon(14, 5, 30, 11)
     for i in range(3):
@@ -139,17 +139,17 @@ def build_floors():
     for xb in (12, 56, 100, 144):
         bench(s, xb, 52, 40, 4)
     # the floor slab between the storeys (its front edge), with a shadow on the ground floor's wall
-    s.rect(0, 56, 205, 1, "#14171b", 0.5)
-    s.rect(0, 57, 205, 1, "#6b7480")
-    s.rect(0, 58, 205, 1, "#4a5058")
-    s.rect(0, 59, 205, 1, "#2f353c")
+    s.rect(0, 64, 205, 1, "#14171b", 0.5)
+    s.rect(0, 65, 205, 1, "#6b7480")
+    s.rect(0, 66, 205, 1, "#4a5058")
+    s.rect(0, 67, 205, 1, "#2f353c")
     # --- the ground floor: the shipped room ---
     r.shell(0, 205, 102.5, y0=GY, lamps=(53, 89, 139, 169))
     shipped_room(s, 0, GY)
     s.rect(0, GY, 205, 3, SHADOW, 0.3)
     r.tall_window(0, GY)
     # --- the lift ---
-    lift_tower(s, 205, 13, 0, 160, GY + 74, 36)
+    lift_tower(s, 205, 13, 0, 168, GY + 74, 36)
     return r
 
 
@@ -176,7 +176,7 @@ def build_open():
     rug(s, 62, 68, 140, 84, 63, 142, base="#3b2f26", outer="#5a4a3c", inner="#4a3a2e")
     for x in (147, 171, 195):       # a standing pad in front of each terminal
         rug(s, 64, x, x + 22, 76, x - 1, x + 23, base="#2f353c", outer="#4a5058", inner="#3b424b", fringe=False)
-    s.add(piece("doormat"))
+    s.add(piece("doormat"), 0, -6)         # the lobby: the mat is up by the door, where the leads that need you stand
     for name in ("rug", "glass", "chairs", "easel", "table"):
         s.add(piece(name), -48, 40)
     # --- the desk island (writing) ---

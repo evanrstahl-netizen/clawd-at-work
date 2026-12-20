@@ -95,3 +95,16 @@ test('on a small screen with no room for an opened row, the first level that fit
   const early = pickLevel(SPEC, { width: 3000, height: SPEC.chrome + 400 + SPEC.list.compact + 44 + OPEN_ROW[1] + FRAME_MARGIN });
   assert.deepEqual([early.index, early.roomy], [1, true]);
 });
+
+test('the popup is never narrower than its minimum content width, and a smaller office is centred on that', () => {
+  const spec = { ...SPEC, minWidth: 700 };
+  assert.equal(pickLevel(spec, null).width, 852);                    // a wide office is as wide as itself
+  const small = pickLevel(spec, { width: 1366, height: 700 });
+  assert.equal(small.zoom, 0.5);
+  assert.equal(small.width, 700 + 32);                                // 410 px of office on a 700 px band
+  // a screen narrower than the minimum cannot be helped: the smallest level, said not to fit
+  const none = pickLevel(spec, { width: 600, height: 5000 });
+  assert.deepEqual([none.zoom, none.fits], [0.5, false]);
+  // without the key nothing is added
+  assert.equal(pickLevel(SPEC, { width: 3000, height: SPEC.chrome + 400 + SPEC.list.compact + 44 + OPEN_ROW[1] + FRAME_MARGIN }).width, 852);
+});

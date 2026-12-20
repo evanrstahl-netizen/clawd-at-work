@@ -48,7 +48,7 @@ Item {
 
     readonly property color stateTint: Format.stateColor(sstate)
 
-    implicitWidth: Theme.sizes.scene
+    implicitWidth: Theme.sizes.popupMin
     // the opened row: the timeline (the same height whether or not it has anything to show yet, so the answer arriving
     // does not move the buttons under the pointer), then the actions
     readonly property int timelineBlock: historyOn ? Theme.gaps.small + timeline.implicitHeight + Theme.gaps.medium : 0
@@ -125,16 +125,16 @@ Item {
                 Rectangle {
                     objectName: "rowChip"
                     visible: row.letter.length > 0
-                    Layout.preferredWidth: 16
-                    Layout.preferredHeight: 16
-                    radius: Theme.radii.tag - 1
+                    Layout.preferredWidth: Theme.sizes.rowChip
+                    Layout.preferredHeight: Theme.sizes.rowChip
+                    radius: Theme.radii.chip
                     color: row.accent
                     Text {
                         textFormat: Text.PlainText
                         anchors.centerIn: parent
                         text: row.letter
                         color: Theme.colors.tag
-                        font.pixelSize: 10
+                        font.pixelSize: Theme.fonts.rowChip
                         font.weight: Font.Bold
                     }
                 }
@@ -166,6 +166,8 @@ Item {
                 textFormat: Text.PlainText
                 visible: row.agentCount > 0
                 Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: Theme.sizes.colAgents     // its own column, so it is at the same x in every row
+                horizontalAlignment: Text.AlignRight
                 text: row.agentCount + (row.agentCount === 1 ? " agent" : " agents")
                 color: Theme.colors.textMuted
                 font.pixelSize: Theme.fonts.caption
@@ -173,6 +175,7 @@ Item {
             ColumnLayout {
                 objectName: "rowState"
                 Layout.alignment: Qt.AlignVCenter
+                Layout.fillWidth: false          // a layout fills by default: the detail takes what is left, not the state column
                 Layout.preferredWidth: Theme.sizes.colState
                 spacing: Theme.gaps.small
                 Text {
@@ -230,7 +233,7 @@ Item {
                 Text {
                     objectName: "agentTag"
                     textFormat: Text.PlainText
-                    Layout.preferredWidth: 28
+                    Layout.preferredWidth: Theme.sizes.colAgentTag
                     text: agentLine.agent.tag
                     color: row.accent
                     font.pixelSize: Theme.fonts.caption
@@ -239,7 +242,7 @@ Item {
                 Text {
                     objectName: "agentType"
                     textFormat: Text.PlainText
-                    Layout.preferredWidth: 64
+                    Layout.preferredWidth: Theme.sizes.colAgentType
                     text: agentLine.agent.type
                     elide: Text.ElideRight
                     color: Theme.colors.textMuted

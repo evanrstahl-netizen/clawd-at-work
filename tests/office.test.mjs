@@ -4,7 +4,7 @@
 // tests/styles.test.mjs's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { place, sky } from '../package/contents/code/office.mjs';
+import { place, sky, route, labelsAt, TAG_CHIP_ONLY } from '../package/contents/code/office.mjs';
 import { figuresOf, track } from '../package/contents/code/figures.mjs';
 import { STYLES, STYLE_ORDER, slotOf, capacity } from '../package/contents/code/styles.mjs';
 import { GOLD, BLUE, sess, NORMAL, STRESS, mulberry32, spriteBox, hitBox, clickable, checkCrowd } from './helpers/office_scenes.mjs';
@@ -46,14 +46,15 @@ for (const [station, left, top, px, pose] of TABLE) {
 
 test('the output has exactly the documented keys', () => {
   const out = placed([sess('a', 'p', 'think', { agents: [['read']] })]);
-  assert.deepEqual(Object.keys(out).sort(), ['chipOnly', 'figures', 'overflow']);
-  const keys = ['accent', 'agentId', 'key', 'kind', 'label', 'left', 'letter', 'pose', 'project', 'px', 'scarf', 'sid', 'station', 'tagMode', 'top', 'z'];
+  assert.deepEqual(Object.keys(out).sort(), ['chipOnly', 'figures', 'overflow', 'overflowLeads', 'overflowSubs']);
+  const keys = ['accent', 'agentId', 'key', 'kind', 'label', 'left', 'letter', 'pose', 'project', 'px', 'scarf', 'sid', 'station', 'tagMax', 'tagMode', 'top', 'z'];
   for (const f of out.figures) assert.deepEqual(Object.keys(f).sort(), keys);
 });
 
 test('no figures give an empty scene', () => {
-  assert.deepEqual(place([], classic), { figures: [], overflow: 0, chipOnly: false });
-  assert.deepEqual(place(undefined, 'classic'), { figures: [], overflow: 0, chipOnly: false });
+  const none = { figures: [], overflow: 0, overflowLeads: 0, overflowSubs: 0, chipOnly: false };
+  assert.deepEqual(place([], classic), none);
+  assert.deepEqual(place(undefined, 'classic'), none);
 });
 
 test('a style given by its id, an unknown id (the default style) or a style object all work', () => {
@@ -103,17 +104,9 @@ function slotLeft(station, kind, k, style = classic) {
   return s.cx - 12 * s.px;
 }
 
-test('the error station is front row too; a second lead would step -100 but its tag would cover the Coffee label, so it takes the nearest spot that does not', () => {
+test('the error station is front row too: the second lead steps -100, top stays 316', () => {
   const out = leadsOf([sess('a', 'p', 'error'), sess('b', 'p', 'error')]);
-  assert.deepEqual([out[0].left, out[0].top, out[0].px], [616, 316, 4]);
-  assert.equal(out[1].px, 4);
-  assert.notDeepEqual([out[1].left, out[1].top], [516, 316]);
-  checkCrowd(out, classic, 'two errors');
-  // at (516, 316) the tag's box (y 382 to 396) would cover the label 'Coffee · finished' (x 516, y 384): no spot of the second row's scan does
-  const tag = (o) => ({ x0: o.left, x1: o.left + 96, y0: o.top + 64 + 2, y1: o.top + 64 + 16 });
-  const label = classic.labels.find((l) => l.text === 'Coffee · finished');
-  const t = tag(out[1]);
-  assert.ok(!(t.x0 < label.x + 95 && t.x1 > label.x && t.y0 < label.y + 13 && t.y1 > label.y), 'the second error lead\'s tag covers the Coffee label');
+  assert.deepEqual(out.map((o) => [o.left, o.top, o.px]), [[616, 316, 4], [516, 316, 4]]);
 });
 
 test('the second lead past an edge is still clamped to the scene: web stops at 748, waiting at 0', () => {
@@ -174,6 +167,30 @@ test('the figures keep what figuresOf gave them: key, sid, label, scarf, chip', 
   }
 });
 
+// ---- the shipped room's lead places are the old ones ----
+//
+// tests/helpers/classic_leads_golden.json holds the positions the office had before the styles existed (the placement of the
+// public branch's office.mjs, 5b789ae), for scenes of one or two leads at each station and mixes of them, with realistic
+// project names. A style's tag handling and a crowd's budget must not move a lead there.
+import { readFileSync } from 'node:fs';
+const GOLDEN = JSON.parse(readFileSync(new URL('./helpers/classic_leads_golden.json', import.meta.url), 'utf8'));
+const NAMES = ['docs-site', 'api-server', 'sketchbook', 'sandbox', 'my-project', 'blog', 'website', 'notes', 'scripts', 'tools', 'demo-app', 'a-longer-name-1'];
+
+for (const [scene, expected] of Object.entries(GOLDEN)) {
+  test(`classic leads: "${scene}" stand where they always did`, () => {
+    const sessions = expected.map(([station], i) => sess('g' + i, NAMES[i % NAMES.length], station));
+    const out = leadsOf(sessions);
+    assert.deepEqual(out.map((o) => [o.left, o.top, o.px]), expected.map(([, l, t2, px]) => [l, t2, px]));
+  });
+}
+
+test('classic leads keep their places with subagents about, since the subagents are placed after them', () => {
+  const sessions = GOLDEN['two of each'].map(([station], i) => sess('g' + i, NAMES[i % NAMES.length], station,
+    { agents: station === 'meeting' ? [['brief'], ['bash']] : [['read'], ['bash']] }));
+  const out = placed(sessions).figures.filter((f) => f.kind === 'lead');
+  assert.deepEqual(out.map((o) => [o.left, o.top, o.px]), GOLDEN['two of each'].map(([, l, t2, px]) => [l, t2, px]));
+});
+
 // ---- crowds: no Clawd is ever hidden behind another ----
 //
 // The first figure is drawn on top (its z is highest), each later one underneath. So entry i is covered by entries 0..i-1 and
@@ -199,9 +216,11 @@ test('random mixes of 2 to 17 sessions with subagents (seeded): every Clawd keep
       for (let k = Math.floor(rand() * 4); k > 0; k--) agents.push([activities[Math.floor(rand() * activities.length)], { waiting: rand() < 0.15 }]);
       sessions.push(sess('s' + i, 'proj-' + i, stations[Math.floor(rand() * stations.length)], { agents }));
     }
-    const out = placed(sessions).figures;
-    assert.equal(out.length, Math.min(classic.maxFigures, n + sessions.reduce((a, s) => a + s.agents.length, 0)));
-    checkCrowd(out, classic, `mix ${run}`);
+    const result = placed(sessions);
+    const total = n + sessions.reduce((a, s) => a + s.agents.length, 0);
+    assert.equal(result.figures.length + result.overflow, total, `mix ${run}: every figure is drawn or counted`);
+    assert.ok(result.figures.length <= classic.maxFigures);
+    checkCrowd(result.figures, classic, `mix ${run}`);
   }
 });
 
@@ -250,17 +269,16 @@ test('every order of the same crowd stays valid (the first entry is always on to
   }
 });
 
-test('a crowd of 40 at one station still gets 40 different spots inside the scene', () => {
+test('a crowd of 40 leads at one station: those that fit are drawn, each with a third uncovered, and the rest are counted', () => {
   const sessions = [];
   for (let i = 0; i < 40; i++) sessions.push(sess('s' + i, 'p', 'web'));
-  const out = leadsOf(sessions);
-  assert.equal(out.length, 40);
-  assert.equal(new Set(out.map((o) => o.left + ',' + o.top)).size, 40);
-  for (const o of out) {
-    const b = spriteBox(o);
-    assert.ok(b.x0 >= 0 && b.x1 <= 820 && b.y0 >= 0 && b.y1 <= 400, `${o.left},${o.top}`);
-    assert.ok(hitBox(o).y1 <= 400, `name tag of ${o.left},${o.top}`);
-  }
+  const result = place(figuresOf(sessions.map((s) => ({ ...s, agents: undefined })), undefined), classic);
+  assert.equal(result.figures.length + result.overflow, 40);
+  assert.ok(result.figures.length >= 3 && result.overflow > 0, `${result.figures.length} drawn`);
+  assert.equal(result.overflowLeads, result.overflow);
+  assert.equal(result.overflowSubs, 0);
+  checkCrowd(result.figures, classic, 'forty at the window');
+  assert.equal(new Set(result.figures.map((o) => o.left + ',' + o.top)).size, result.figures.length);
 });
 
 test('placement is the same on every call and does not depend on session ids', () => {
@@ -286,45 +304,203 @@ test('place does not modify its input', () => {
   assert.deepEqual(figs, copy);
 });
 
-test('more figures than the style draws: the first maxFigures are drawn (leads first) and the rest are counted', () => {
-  const sessions = [sess('a', 'p', 'think', { agents: Array.from({ length: 64 }, (_, i) => [['read', 'write', 'bash'][i % 3]]) })];
-  const many = [sessions[0], sess('b', 'p', 'read', { agents: Array.from({ length: 64 }, () => ['web']) })];
+test('more figures than the style draws: at most maxFigures are drawn, leads first, and every other one is counted', () => {
+  const many = [
+    sess('a', 'p', 'think', { agents: Array.from({ length: 64 }, (_, i) => [['read', 'write', 'bash'][i % 3]]) }),
+    sess('b', 'p', 'read', { agents: Array.from({ length: 64 }, () => ['web']) }),
+  ];
   const out = placed(many);
-  assert.equal(out.figures.length, classic.maxFigures);
-  assert.equal(out.overflow, 2 + 128 - classic.maxFigures);
+  assert.ok(out.figures.length <= classic.maxFigures);
+  assert.equal(out.figures.length + out.overflow, 2 + 128);
+  assert.equal(out.overflowLeads, 0, 'the two leads are drawn');
+  assert.equal(out.overflowSubs, out.overflow);
   assert.deepEqual(out.figures.slice(0, 2).map((f) => f.kind), ['lead', 'lead']);
   checkCrowd(out.figures, classic, 'over the cap');
-  // exactly at the cap there is no overflow
-  const exact = [sess('a', 'p', 'think', { agents: Array.from({ length: classic.maxFigures - 1 }, () => ['read']) })];
-  assert.equal(placed(exact).overflow, 0);
-  assert.equal(placed(exact).figures.length, classic.maxFigures);
 });
 
-test('a lead is never dropped for a subagent: with more sessions than the cap, only leads are drawn', () => {
+test('a lead is never left out for a subagent: with more sessions than the cap, only leads are drawn and the rest are counted as leads', () => {
   const sessions = [];
   for (let i = 0; i < classic.maxFigures + 5; i++) sessions.push(sess('s' + i, 'p', ['think', 'done', 'idle', 'read'][i % 4], { agents: [['read']] }));
   const out = placed(sessions);
-  assert.equal(out.figures.length, classic.maxFigures);
   assert.ok(out.figures.every((f) => f.kind === 'lead'));
-  assert.equal(out.overflow, 2 * (classic.maxFigures + 5) - classic.maxFigures);
+  assert.ok(out.figures.length <= classic.maxFigures);
+  assert.equal(out.figures.length + out.overflow, 2 * (classic.maxFigures + 5));
+  assert.equal(out.overflowSubs, classic.maxFigures + 5);
+  assert.equal(out.overflowLeads, classic.maxFigures + 5 - out.figures.length);
+  checkCrowd(out.figures, classic, 'leads only');
 });
 
-test('placing 40 figures takes a few milliseconds at most', () => {
-  const sessions = STRESS.concat([
-    sess('s7', 'p7', 'idle', { agents: [['web'], ['web'], ['read'], ['bash']] }),
-    sess('s8', 'p8', 'read', { agents: [['read'], ['read'], ['bash'], ['think']] }),
-  ]);
-  const figs = figuresOf(sessions, track(undefined, sessions));
+test('a lead the room has no spot for is the only kind left out while subagents are drawn, and then only when the leads alone fill it', () => {
+  // thirty leads at the door fill the room round it; the subagents of another session are still drawn (they have places of their own)
+  const sessions = [];
+  for (let i = 0; i < 30; i++) sessions.push(sess('w' + i, 'p', 'waiting'));
+  sessions.push(sess('t', 'p', 'think', { agents: [['read'], ['read']] }));
+  const out = placed(sessions);
+  assert.ok(out.overflowLeads > 0, 'thirty leads do not fit at one door');
+  assert.equal(out.figures.filter((f) => f.kind === 'sub').length, 2);
+  checkCrowd(out.figures, classic, 'door');
+});
+
+test('a subagent that asks for a permission is drawn before the others: when the room runs out they are left out first', () => {
+  const sessions = [sess('a', 'p', 'read', { agents: Array.from({ length: 40 }, (_, i) => ['read', i === 39 ? { waiting: true } : {}]) })];
+  const out = placed(sessions);
+  assert.ok(out.overflowSubs > 0);
+  assert.ok(out.figures.some((f) => f.agentId === 'a-40'), 'the one that asks is drawn although it is the last of the list');
+  checkCrowd(out.figures, classic, 'waiting kept');
+});
+
+test('placing takes a few milliseconds, even for the worst crowds: one station, a lead with 39 subagents, eight leads with four briefed ones each, 40 leads', () => {
+  const crowds = {
+    'a lead with 39 subagents at one station': [sess('a', 'p', 'read', { agents: Array.from({ length: 39 }, () => ['read']) })],
+    'eight leads with four briefed subagents each': Array.from({ length: 8 }, (_, i) => sess('b' + i, 'p' + i, 'meeting', { agents: Array.from({ length: 4 }, () => ['brief']) })),
+    '40 leads at one station': Array.from({ length: 40 }, (_, i) => sess('c' + i, 'p' + i, 'web')),
+    '40 leads at the door': Array.from({ length: 40 }, (_, i) => sess('d' + i, 'p' + i, 'waiting')),
+    'three leads with twelve subagents that all ask': Array.from({ length: 3 }, (_, i) => sess('e' + i, 'p' + i, 'waiting', { agents: Array.from({ length: 12 }, () => ['bash', { waiting: true }]) })),
+    'the stress scene and two more sessions': STRESS.concat([
+      sess('s7', 'p7', 'idle', { agents: [['web'], ['web'], ['read'], ['bash']] }),
+      sess('s8', 'p8', 'read', { agents: [['read'], ['read'], ['bash'], ['think']] }),
+    ]),
+  };
   for (const id of STYLE_ORDER) {
     const style = STYLES[id];
-    for (let i = 0; i < 20; i++) place(figs, style);   // warm up
-    const runs = 200;
-    const t0 = process.hrtime.bigint();
-    for (let i = 0; i < runs; i++) place(figs, style);
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6 / runs;
-    assert.ok(ms < 8, `${id}: ${ms.toFixed(2)} ms for ${Math.min(figs.length, style.maxFigures)} figures`);
-    if (process.env.CLAWD_TIMINGS) console.log(`place ${id}: ${ms.toFixed(2)} ms`);
+    for (const [name, sessions] of Object.entries(crowds)) {
+      const figs = figuresOf(sessions, track(undefined, sessions));
+      for (let i = 0; i < 5; i++) place(figs, style);   // warm up
+      const runs = 40;
+      let worst = 0;
+      let sum = 0;
+      for (let i = 0; i < runs; i++) {
+        const t0 = process.hrtime.bigint();
+        place(figs, style);
+        const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+        worst = Math.max(worst, ms);
+        sum += ms;
+      }
+      assert.ok(worst < 15, `${id}, ${name}: ${worst.toFixed(1)} ms at worst`);
+      if (process.env.CLAWD_TIMINGS) console.log(`place ${id}, ${name}: mean ${(sum / runs).toFixed(2)} ms, worst ${worst.toFixed(2)} ms`);
+    }
   }
+});
+
+// ---- tags: how wide a tag may be so that it touches no tag beside it ----
+
+test('a lead\'s tag may be as wide as a chip and 12 letters, except where a neighbour stands too near', () => {
+  const alone = leadsOf([sess('a', 'sketchbooks12', 'think')])[0];
+  assert.ok(alone.tagMax >= 90, `alone: ${alone.tagMax}`);
+  // two leads at one back-row station stand 80 px apart: their tags may not be wider than 78
+  const two = leadsOf([sess('a', 'sketchbooks12', 'read'), sess('b', 'documentation', 'read')]);
+  assert.deepEqual(two.map((o) => o.left), [240, 320]);
+  for (const o of two) assert.ok(o.tagMax <= 78 && o.tagMax >= 70, `${o.key}: ${o.tagMax}`);
+  // front row: 100 px apart
+  const front = leadsOf([sess('a', 'sketchbooks12', 'done'), sess('b', 'documentation', 'done')]);
+  for (const o of front) assert.ok(o.tagMax <= 98 && o.tagMax >= 90, `${o.key}: ${o.tagMax}`);
+});
+
+test('no two tags touch when each is as wide as its tagMax and its name is as long as it can be, in every scene of every style', () => {
+  for (const id of STYLE_ORDER) {
+    const style = STYLES[id];
+    for (const [name, scene] of [['normal', NORMAL], ['stress', STRESS]]) {
+      const sessions = scene.map((s) => ({ ...s, project: 'wwwwwwwwwwww' }));
+      checkTagRoom(placed(sessions, style).figures, `${id} ${name}`);
+    }
+    // seeded random mixes, names of every length
+    const rand = mulberry32(777 + id.length);
+    for (let run = 0; run < 60; run++) {
+      const sessions = [];
+      for (let i = 0, n = 1 + Math.floor(rand() * 10); i < n; i++) {
+        const agents = [];
+        for (let k = Math.floor(rand() * 7); k > 0; k--) agents.push([['brief', 'think', 'read', 'write', 'bash', 'web'][Math.floor(rand() * 6)], { waiting: rand() < 0.1 }]);
+        sessions.push(sess('s' + i, 'w'.repeat(1 + Math.floor(rand() * 12)), ['think', 'read', 'write', 'bash', 'web', 'meeting', 'waiting', 'done', 'idle'][Math.floor(rand() * 9)], { agents }));
+      }
+      checkTagRoom(placed(sessions, style).figures, `${id} mix ${run}`);
+    }
+  }
+});
+
+// No two tags touch (2 px apart at least) when each is as wide as its tagMax (a chip alone as wide as a chip)
+function checkTagRoom(out, name) {
+  const rects = out.map((f) => {
+    const w = f.tagMode === 'chip' ? TAG_CHIP_ONLY : f.tagMax;
+    const x0 = f.left + Math.round((24 * f.px - w) / 2);
+    const y0 = f.top + 16 * f.px + 2;
+    return { f, x0, x1: x0 + w, y0, y1: y0 + 14 };
+  });
+  for (let i = 0; i < rects.length; i++) {
+    for (let j = i + 1; j < rects.length; j++) {
+      const a = rects[i];
+      const b = rects[j];
+      const touch = a.x0 < b.x1 + 2 && a.x1 + 2 > b.x0 && a.y0 < b.y1 + 2 && a.y1 + 2 > b.y0;
+      assert.ok(!touch, `${name}: the tags of ${a.f.key} (${a.x0}-${a.x1}) and ${b.f.key} (${b.x0}-${b.x1}) touch`);
+    }
+  }
+}
+
+// ---- walks: through the lift between floors ----
+
+test('route: a straight walk on one floor, and through the lift between two (walk to it, ride, walk out)', () => {
+  const floors = STYLES.floors;
+  const loft = { left: 100, top: 176 };       // feet 206 at 2 px a cell
+  const ground = { left: 300, top: 608 };
+  assert.deepEqual(route(floors, loft, { left: 400, top: 176 }, 2), [{ left: 400, top: 176, ride: false }]);
+  const down = route(floors, loft, ground, 2);
+  assert.equal(down.length, 3);
+  const left = floors.lift.cx - 24;
+  assert.deepEqual(down[0], { left, top: floors.lift.feet[0] - 30, ride: false }, 'to the lift on the loft');
+  assert.deepEqual(down[1], { left, top: floors.lift.feet[1] - 30, ride: true }, 'down the shaft');
+  assert.deepEqual(down[2], { left: 300, top: 608, ride: false }, 'out to its spot');
+  const up = route(floors, ground, loft, 2);
+  assert.deepEqual(up.map((p) => p.ride), [false, true, false]);
+  assert.equal(up[0].top, floors.lift.feet[1] - 30);
+  assert.deepEqual(up[2], { left: 100, top: 176, ride: false });
+  // a style with no lift walks straight whatever it is told
+  assert.deepEqual(route(STYLES.open, loft, ground, 2), [{ left: 300, top: 608, ride: false }]);
+  assert.deepEqual(route('classic', { left: 0, top: 0 }, { left: 5, top: 6 }, 3), [{ left: 5, top: 6, ride: false }]);
+});
+
+test('route: every place of a subagent in Two floors is reached from every other without a point outside the scene, and the lift is in the shaft', () => {
+  const floors = STYLES.floors;
+  const spots = [];
+  for (const st of ['think', 'read', 'write', 'bash', 'web', 'meeting', 'waiting']) {
+    const z = floors.zones[st].sub;
+    for (let k = 0; k < capacity(z); k += 5) {
+      const s = slotOf(z, k);
+      spots.push({ left: s.cx - 24, top: s.feet - 30 });
+    }
+  }
+  for (const a of spots) {
+    for (const b of spots) {
+      const legs = route(floors, a, b, 2);
+      assert.deepEqual([legs[legs.length - 1].left, legs[legs.length - 1].top], [b.left, b.top]);
+      for (const p of legs) assert.ok(p.left >= 0 && p.left + 48 <= floors.width && p.top >= 0 && p.top + 32 <= floors.height);
+      if (legs.length === 3) {
+        assert.equal(legs[0].left, legs[1].left, 'the ride is vertical');
+        assert.ok(legs[0].left >= 820 && legs[0].left + 48 <= 872, 'in the lift tower');
+      }
+    }
+  }
+});
+
+// ---- the station labels at a smaller zoom ----
+
+test('labelsAt: all of them at full size, none below 0.75, and at 0.75 only those that do not touch one before them', () => {
+  for (const id of STYLE_ORDER) {
+    const style = STYLES[id];
+    assert.equal(labelsAt(style, 1).length, style.labels.length);
+    assert.deepEqual(labelsAt(style, 0.5), []);
+    const some = labelsAt(style, 0.75);
+    assert.ok(some.length >= 3 && some.length <= style.labels.length, `${id}: ${some.length} labels at 0.75`);
+    for (const l of some) assert.ok(style.labels.includes(l));
+    for (let i = 0; i < some.length; i++) {
+      for (let j = i + 1; j < some.length; j++) {
+        const a = some[i];
+        const b = some[j];
+        if (Math.abs(a.y - b.y) * 0.75 >= 13) continue;
+        const [first, second] = a.x <= b.x ? [a, b] : [b, a];
+        assert.ok(first.x * 0.75 + Math.ceil(first.text.length * 5.6) + 6 <= second.x * 0.75, `${id}: '${first.text}' touches '${second.text}' at 0.75`);
+      }
+    }
+  }
+  assert.deepEqual(labelsAt(STYLES.classic, 'x').length, STYLES.classic.labels.length);
 });
 
 // ---- sky ----

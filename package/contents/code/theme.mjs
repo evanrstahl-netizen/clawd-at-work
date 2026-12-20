@@ -48,6 +48,8 @@ export const colors = {
 // Pixel sizes. The scale: 11 (labels in the office), 12 (captions), 13 (secondary text, button labels), 14 (names and body
 // text), 18 (the title).
 export const fonts = {
+  chip: 9,        // the letter in a name tag's chip
+  rowChip: 10,    // and in a session row's
   title: 18,
   name: 14,
   body: 14,
@@ -57,6 +59,7 @@ export const fonts = {
 };
 
 export const radii = {
+  chip: 3,        // the chip in a name tag
   card: 10,       // the popup
   panel: 8,       // rows, the menu, the corners of the office
   control: 6,     // buttons, bars, menu entries
@@ -68,10 +71,16 @@ export const sizes = {
   row: 44,        // a session row, a service row, a menu entry
   dot: 10,        // the state dot
   focusRing: 2,   // width of the keyboard focus ring, and how far outside its control it is drawn
-  card: 852,      // the popup's width
-  scene: 820,     // the office's width (the card minus 16 px of padding on each side)
+  popupMin: 700,  // the narrowest the popup's content is: the header at its full labels and a usable detail column (an office narrower than this, at 0.5 or 0.75, is centred on a band this wide)
   timeline: 8,    // the height of a session's timeline strip, drawn on whole pixels
   timelineMin: 3, // the narrowest a segment of that strip is drawn, so a short wait is still seen
+  chip: 12,       // the chip in a name tag (the session's letter on its accent): a square, 1 px inside the tag
+  rowChip: 16,    // the same chip in a session row
+  colAgents: 64,  // a row's "3 agents": its own column, so it is at the same x in every row
+  colAgentTag: 28,   // the columns of an agent line of an opened row: the tag (a1), the type
+  colAgentType: 64,
+  styleMenu: 400, // the Office style menu's width
+  badgePad: 12,   // the +N badge's padding (both sides, together)
   recentRow: 32,  // a row of the Recently finished list (a control's height: they are one line of text)
   recentRows: 4,  // how many of them show before the list scrolls
   // the columns of a session row and of a Recently finished row, which share the first three (the dot, then these)
@@ -93,7 +102,8 @@ export const accents = ['#ff6fb1', '#4de3a8', '#b48cff', '#c8ef4a', '#35d0e0', '
 export const office = {
   crowdThreshold: 14,   // above this many figures in the scene a subagent's tag is its chip alone (the name is in its tooltip)
   walkMs: 1400,         // a Clawd's walk from one place to another
-  leaveMs: 1700,        // how long a finished subagent is given to reach the door (walkMs and a little more) before it is taken out of the scene
+  rideMs: 600,          // the ride in the lift, between two floors (a walk across floors is a walk to the lift, the ride and a walk out: walkMs and rideMs in all)
+  leaveMs: 2300,        // how long a finished subagent is given to reach the door (even from the loft: walkMs and rideMs and a little more) before it is taken out of the scene
   agentLines: 8,        // how many agent lines an opened session row shows before it says "and N more"
   agentLine: 22,        // the height of one agent line
 };

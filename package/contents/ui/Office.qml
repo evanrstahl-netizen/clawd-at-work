@@ -7,9 +7,14 @@
 // figures.mjs's; this file only binds them.
 //
 // Animation budget: nothing here moves or ticks while the popup is closed or quiet mode is on.
-// `running` is that condition; the Clawds' walks (Behavior on x and y) are enabled only while it is true, so a
+// `running` is that condition; the Clawds' walks (an animation of x and y) are used only while it is true, so a
 // session that changes station while the popup is closed is simply there when it opens. A subagent that has finished walks
-// to the door and is then taken out of the scene (at once when not `running`).
+// to the door and is then taken out of the scene (at once when not `running`). While the popup is closed nothing is placed at
+// all (the panel icon does not need positions): the figures are placed once, with no walk, when it opens.
+//
+// A walk is a straight line, or in a style with a lift (Two floors) from one floor to the other a walk to the lift, a ride in
+// its shaft and a walk out (office.mjs's route()). At a zoom below 1 the pictures are scaled and the text is not: the name
+// tags (chips alone), the labels that fit and the badge are drawn at their real size on top of the scaled art.
 pragma ComponentBehavior: Bound
 
 import QtQuick
@@ -34,6 +39,11 @@ Item {
     property bool quiet: false
     property string selectedId: ""
     readonly property bool running: popupOpen && !quiet
+    // Tests and the pictures of the docs draw the office settled while the popup is closed: this places the figures then too.
+    property bool placeClosed: false
+    readonly property bool placing: popupOpen || placeClosed
+    // the sessions changed while nothing was placed: the placement is out of date
+    property bool stale: true
 
     signal goRequested(string sessionId)
 
@@ -52,8 +62,13 @@ Item {
     property var agentsByKey: ({})
     // session_id -> its agents ([{tag, type, detail, waiting, activity}], in start order), for the session list's lines
     property var agentLists: ({})
-    // how many figures the style leaves out (the "+N" badge)
+    // how many figures the style does not draw (the "+N more" badge), and how many of them are leads
     property int overflow: 0
+    property int overflowLeads: 0
+    // what the badge says when asked: how many are not drawn, which kind, and where to find them
+    readonly property string overflowText: overflow + " more Clawds are not drawn, because the office has no room left for them ("
+        + overflowLeads + (overflowLeads === 1 ? " session, " : " sessions, ") + (overflow - overflowLeads)
+        + (overflow - overflowLeads === 1 ? " subagent" : " subagents") + "). The session list has every session."
     property string placementKey: ""
     property string inputKey: ""
     // The scene has rounded corners (8 px). Qt Quick cannot clip to a radius, so the four corners are
@@ -64,11 +79,13 @@ Item {
     // MouseArea) covers sprite + tagStrip, so a Clawd's real click box is that tall. office.mjs's place() measures
     // what covers what with the same number (its TAG_STRIP): change both together. A front-row Clawd's tag ends at
     // y = 384 and the station labels along the bottom start there (their text starts 4 px lower), so a tag never covers one.
-    readonly property int tagGap: 2
-    readonly property int tagHeight: 14
-    readonly property int tagStrip: tagGap + tagHeight
+    readonly property int tagGap: OfficeLogic.TAG_GAP
+    readonly property int tagHeight: OfficeLogic.TAG_HEIGHT
+    readonly property int tagStrip: OfficeLogic.TAG_STRIP
     // The chip in a tag (the session's letter on its accent) is a square tagHeight - 2 wide, 1 px from the tag's edge.
-    readonly property int chipSize: tagHeight - 2
+    readonly property int chipSize: Theme.sizes.chip
+    // The labels shown at this zoom (office.mjs's labelsAt()): all of them at 1, none below 0.75
+    readonly property var shownLabels: OfficeLogic.labelsAt(style, zoom)
 
     // The station labels: where the office's places are named. Each one has room from its x to the next label's x
     // (or the scene's edge), checked by tests/qml/tst_layout.qml at Noto Sans and DejaVu Sans.
@@ -78,17 +95,14 @@ Item {
     Component.onCompleted: syncSessions()
     onPopupOpenChanged: {
         if (popupOpen) skyNow = OfficeLogic.sky(new Date());
+        // opened with the sessions moved since it was last placed: place them all once, where they belong, with no walk
+        if (popupOpen && stale) replace();
     }
     // another style: every figure is placed anew where it belongs, with no walk
-    onStyleChanged: {
-        clawdModel.clear();
-        placementKey = "";
-        inputKey = "";
-        syncSessions();
-    }
+    onStyleChanged: replace()
     // the popup closed (or quiet mode came on) while a subagent was on its way out: it is gone now
     onRunningChanged: {
-        if (!running) dropLeaving();
+        if (!running) dropLeaving(true);
     }
 
     Timer {
@@ -98,23 +112,77 @@ Item {
         onTriggered: office.skyNow = OfficeLogic.sky(new Date())
     }
 
-    // Takes the subagents that have reached the door out of the scene. Runs only while one is on its way.
+    // Takes the subagents that have reached the door out of the scene. It ticks only while one is on its way: each leaving row has
+    // the time it started to leave, and goes when it has had `leaveMs`, whatever the others do.
     Timer {
         id: sweep
         objectName: "leaveSweep"
-        interval: Theme.office.leaveMs
-        repeat: false
-        onTriggered: office.dropLeaving()
+        interval: 250
+        repeat: true
+        running: office.leavingCount > 0 && office.running
+        onTriggered: office.dropLeaving(false)
     }
 
     ListModel {
         id: clawdModel
     }
 
-    function dropLeaving() {
+    // every Clawd placed anew, none walking
+    function replace() {
+        clawdModel.clear();
+        leavingCount = 0;
+        leaveTimes = ({});
+        placementKey = "";
+        inputKey = "";
+        syncSessions();
+    }
+
+    // How many rows are walking out at most; beyond that the one that has been at it longest goes at once.
+    readonly property int maxLeaving: 12
+    property int leavingCount: 0
+
+    // when each row that is walking out started to (figure key -> ms since the epoch; kept here, not in the model: it is too big a number
+    // for a role)
+    property var leaveTimes: ({})
+
+    // Takes out the rows that are walking out: all of them (`all`), or those that have had their time.
+    function dropLeaving(all) {
+        const now = Date.now();
+        let left = 0;
         for (let j = clawdModel.count - 1; j >= 0; j--) {
-            if (clawdModel.get(j).leaving) clawdModel.remove(j);
+            const row = clawdModel.get(j);
+            if (!row.leaving) continue;
+            if (all || now - leaveTimes[row.key] >= Theme.office.leaveMs) {
+                delete leaveTimes[row.key];
+                clawdModel.remove(j);
+            } else {
+                left += 1;
+            }
         }
+        leavingCount = left;
+    }
+
+    // Sends the row j to the door, in the done pose; the one that left longest ago goes if there are too many.
+    function startLeaving(j) {
+        let oldest = -1;
+        let count = 0;
+        for (let k = 0; k < clawdModel.count; k++) {
+            const r = clawdModel.get(k);
+            if (!r.leaving) continue;
+            count += 1;
+            if (oldest < 0 || leaveTimes[r.key] < leaveTimes[clawdModel.get(oldest).key]) oldest = k;
+        }
+        const row = clawdModel.get(j);
+        const door = style.door;
+        leaveTimes[row.key] = Date.now();
+        clawdModel.set(j, { posX: door.cx - 12 * row.spx, posY: door.feet - 15 * row.spx, pose: "done", leaving: true, zi: 0 });
+        if (count >= maxLeaving && oldest >= 0) {
+            delete leaveTimes[clawdModel.get(oldest).key];
+            clawdModel.remove(oldest);
+        }
+        let now = 0;
+        for (let k = 0; k < clawdModel.count; k++) if (clawdModel.get(k).leaving) now += 1;
+        leavingCount = now;
     }
 
     // The agents' records by figure key (for the tooltips) and by session (for the list).
@@ -124,34 +192,47 @@ Item {
         for (let i = 0; i < list.length; i++) {
             const agents = Figures.agentsOf(list[i], book);
             bySession[list[i].session_id] = agents;
-            for (let k = 0; k < agents.length; k++) byKey["S:" + list[i].session_id + ":" + agents[k].id] = agents[k];
+            for (let k = 0; k < agents.length; k++) byKey[Figures.agentKey(list[i].session_id, agents[k].id)] = agents[k];
         }
         return { byKey: byKey, bySession: bySession };
     }
 
-    function syncSessions() {
-        const map = {};
+    // What decides where the figures stand, as one text: if it is what it was, nothing is placed again. The agents are read through
+    // figures.mjs, which cleans them (a `null` or a number in the list, 10,000 entries, an id that is not text) and holds them to 64.
+    function placementInput(list) {
         let input = "";
-        book = Figures.track(book, sessions);
-        for (let i = 0; i < sessions.length; i++) {
-            const s = sessions[i];
-            map[s.session_id] = s;
-            input += s.session_id + "|" + s.station + "|" + s.state + "|" + s.activity + "|" + s.subagents + "|" + (s.account ? s.account.color : "") + "|" + s.project;
-            if (Array.isArray(s.agents)) {
-                for (let k = 0; k < s.agents.length; k++) input += "|" + s.agents[k].id + ":" + s.agents[k].activity + ":" + s.agents[k].waiting;
-            }
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            input += s.session_id + "|" + s.station + "|" + s.state + "|" + s.activity + "|" + s.subagents + "|" + (s.account ? s.account.color : "")
+                + "|" + s.project;
+            const agents = Figures.normalizeAgents(s);
+            for (let k = 0; k < agents.length; k++) input += "|" + agents[k].id + ":" + agents[k].activity + ":" + agents[k].waiting;
             input += "\n";
         }
+        return input;
+    }
+
+    function syncSessions() {
+        book = Figures.track(book, sessions);       // the letters and numbers are kept whether or not there is anything to place
+        if (!(popupOpen || placeClosed)) {          // (not `placing`: a handler of popupOpen runs before that binding has changed)
+            stale = true;                           // nothing is placed while the popup is closed: it is placed once when it opens
+            return;
+        }
+        const map = {};
+        for (let i = 0; i < sessions.length; i++) map[sessions[i].session_id] = sessions[i];
         byId = map;
         const agentMaps = office.agentMaps(sessions);
         agentsByKey = agentMaps.byKey;
         agentLists = agentMaps.bySession;
+        const input = placementInput(sessions);
+        stale = false;
         if (input === inputKey) return;         // only ages and details moved: nothing to place again
         inputKey = input;
 
         const result = OfficeLogic.place(Figures.figuresOf(sessions, book), style);
         const placed = result.figures;
         overflow = result.overflow;
+        overflowLeads = result.overflowLeads;
         const key = JSON.stringify(placed);
         if (key === placementKey) return;
         placementKey = key;
@@ -162,7 +243,8 @@ Item {
             keep[p.key] = true;
             // place() stacks its list: the first entry is on top, so it gets the highest z.
             const row = { key: p.key, sid: p.sid, kind: p.kind, posX: p.left, posY: p.top, spx: p.px, pose: p.pose, scarf: p.scarf,
-                          shortName: p.label, letter: p.letter, accent: p.accent, tagMode: p.tagMode, zi: p.z, leaving: false };
+                          shortName: p.label, letter: p.letter, accent: p.accent, tagMode: p.tagMode, tagMax: p.tagMax, zi: p.z,
+                          leaving: false };
             let at = -1;
             for (let j = 0; j < clawdModel.count; j++) {
                 if (clawdModel.get(j).key === p.key) {
@@ -177,14 +259,12 @@ Item {
             const row = clawdModel.get(j);
             if (keep[row.key] || row.leaving) continue;
             // a finished subagent of a session that goes on walks to the door and leaves; everything else just goes
-            if (running && row.kind === "sub" && map[row.sid] !== undefined) {
-                const door = style.door;
-                clawdModel.set(j, { posX: door.cx - 12 * row.spx, posY: door.feet - 15 * row.spx, pose: "done", leaving: true, zi: 0 });
-                sweep.restart();
-            } else {
-                clawdModel.remove(j);
-            }
+            if (running && row.kind === "sub" && map[row.sid] !== undefined) startLeaving(j);
+            else clawdModel.remove(j);
         }
+        let leaving = 0;
+        for (let j = 0; j < clawdModel.count; j++) if (clawdModel.get(j).leaving) leaving += 1;
+        leavingCount = leaving;
     }
 
     // Everything drawn is on `world`, at the style's own size; `zoom` (1, or 0.75 and 0.5 in the popup's compact mode) scales it down
@@ -276,8 +356,9 @@ Item {
             }
         }
 
+        // The station labels: text at its own size (undone against the world's zoom), at their places; at a smaller zoom only those that fit
         Repeater {
-            model: office.style.labels
+            model: office.shownLabels
             delegate: Item {
                 id: station
                 required property var modelData
@@ -285,6 +366,8 @@ Item {
                 y: modelData.y
                 width: label.implicitWidth
                 height: 13
+                scale: 1 / office.zoom
+                transformOrigin: Item.TopLeft
                 Text {
                     textFormat: Text.PlainText
                     x: 0
@@ -327,6 +410,7 @@ Item {
                 required property string letter
                 required property string accent
                 required property string tagMode
+                required property int tagMax
                 required property int zi
                 required property bool leaving
 
@@ -341,21 +425,71 @@ Item {
                 readonly property bool selected: office.selectedId === sid
                 readonly property int spriteW: 24 * spx
                 readonly property int spriteH: 16 * spx
-                readonly property bool chipOnly: tagMode === "chip"
+                // below zoom 1 every tag is its chip alone (the pictures are scaled, the tag is not: there is no room for more)
+                readonly property bool chipOnly: tagMode === "chip" || office.zoom < 1
 
-                x: posX
-                y: posY
+                // x and y are where the Clawd is now: set at once when it arrives, walked while the popup is open (see go())
                 z: zi
                 width: spriteW
-                height: spriteH + office.tagStrip
-
-                Behavior on x {
-                    enabled: office.running
-                    NumberAnimation { duration: Theme.office.walkMs; easing.type: Easing.InOutQuad }
+                // the click box: the sprite and the strip of the tag (the tag keeps its size when the zoom is below 1, so the strip is longer)
+                height: spriteH + office.tagGap + office.tagHeight / office.zoom
+                Component.onCompleted: {
+                    x = posX;
+                    y = posY;
                 }
-                Behavior on y {
-                    enabled: office.running
-                    NumberAnimation { duration: Theme.office.walkMs; easing.type: Easing.InOutQuad }
+                onPosXChanged: Qt.callLater(go)
+                onPosYChanged: Qt.callLater(go)
+                onSpxChanged: Qt.callLater(go)
+
+                // The legs of a walk, [x, y, ms] each; a leg of 0 ms is done as soon as it starts. A straight walk is one leg of walkMs;
+                // between two floors it is a walk to the lift, the ride and a walk out, the two walks sharing walkMs by their lengths.
+                property real l0x: 0
+                property real l0y: 0
+                property real l0ms: 0
+                property real l1x: 0
+                property real l1y: 0
+                property real l1ms: 0
+                property real l2x: 0
+                property real l2y: 0
+                property real l2ms: 0
+
+                function go() {
+                    walk.stop();
+                    if (!office.running || (x === posX && y === posY)) {
+                        x = posX;
+                        y = posY;
+                        return;
+                    }
+                    const legs = OfficeLogic.route(office.style, { left: x, top: y }, { left: posX, top: posY }, spx);
+                    if (legs.length === 1) {
+                        l0x = posX; l0y = posY; l0ms = Theme.office.walkMs;
+                        l1x = posX; l1y = posY; l1ms = 0;
+                        l2x = posX; l2y = posY; l2ms = 0;
+                    } else {
+                        const d1 = Math.max(1, Math.abs(legs[0].left - x) + Math.abs(legs[0].top - y));
+                        const d3 = Math.max(1, Math.abs(legs[2].left - legs[1].left) + Math.abs(legs[2].top - legs[1].top));
+                        const first = Math.max(150, Math.round(Theme.office.walkMs * d1 / (d1 + d3)));
+                        l0x = legs[0].left; l0y = legs[0].top; l0ms = first;
+                        l1x = legs[1].left; l1y = legs[1].top; l1ms = Theme.office.rideMs;
+                        l2x = legs[2].left; l2y = legs[2].top; l2ms = Math.max(150, Theme.office.walkMs - first);
+                    }
+                    walk.restart();
+                }
+
+                SequentialAnimation {
+                    id: walk
+                    ParallelAnimation {
+                        NumberAnimation { target: clawd; property: "x"; to: clawd.l0x; duration: clawd.l0ms; easing.type: Easing.InOutQuad }
+                        NumberAnimation { target: clawd; property: "y"; to: clawd.l0y; duration: clawd.l0ms; easing.type: Easing.InOutQuad }
+                    }
+                    ParallelAnimation {
+                        NumberAnimation { target: clawd; property: "x"; to: clawd.l1x; duration: clawd.l1ms; easing.type: Easing.InOutQuad }
+                        NumberAnimation { target: clawd; property: "y"; to: clawd.l1y; duration: clawd.l1ms; easing.type: Easing.InOutQuad }
+                    }
+                    ParallelAnimation {
+                        NumberAnimation { target: clawd; property: "x"; to: clawd.l2x; duration: clawd.l2ms; easing.type: Easing.InOutQuad }
+                        NumberAnimation { target: clawd; property: "y"; to: clawd.l2y; duration: clawd.l2ms; easing.type: Easing.InOutQuad }
+                    }
                 }
 
                 // The contact shadow, in whole sprite pixels like everything else in the scene: the sprite's empty bottom row,
@@ -424,13 +558,18 @@ Item {
                     id: tag
                     objectName: "clawdTag"
                     visible: !clawd.leaving
-                    readonly property int maxWidth: clawd.kind === "lead" ? Math.min(98, clawd.spriteW + 6) : 44
+                    // as wide as its text needs, and no wider than the room beside it leaves (place()'s tagMax); with no room for the
+                    // text, the chip alone
                     readonly property int textX: office.chipSize + 3
+                    readonly property bool textShown: !clawd.chipOnly && clawd.tagMax >= textX + 16
                     height: office.tagHeight
-                    width: clawd.chipOnly ? office.chipSize + 2 : Math.min(maxWidth, textX + tagText.implicitWidth + 4)
+                    width: textShown ? Math.min(clawd.tagMax, textX + tagText.implicitWidth + 4) : office.chipSize + 2
                     radius: Theme.radii.tag
                     x: Math.round((clawd.spriteW - width) / 2)
                     y: clawd.spriteH + office.tagGap
+                    // the tag is not scaled with the world: at a zoom below 1 it is drawn at its own size, from its top middle
+                    scale: 1 / office.zoom
+                    transformOrigin: Item.Top
                     color: clawd.selected ? Theme.colors.tagSelected : Theme.colors.tag
                     Rectangle {
                         objectName: "clawdChip"
@@ -438,7 +577,7 @@ Item {
                         y: 1
                         width: office.chipSize
                         height: office.chipSize
-                        radius: 3
+                        radius: Theme.radii.chip
                         color: clawd.accent
                         Text {
                             objectName: "clawdChipText"
@@ -446,18 +585,18 @@ Item {
                             anchors.centerIn: parent
                             text: clawd.letter
                             color: Theme.colors.tag
-                            font.pixelSize: 9
+                            font.pixelSize: Theme.fonts.chip
                             font.weight: Font.Bold
                         }
                     }
                     Text {
                         id: tagText
                         objectName: "tagText"
-                        visible: !clawd.chipOnly
+                        visible: tag.textShown
                         textFormat: Text.PlainText
                         x: tag.textX
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, tag.maxWidth - tag.textX - 4)
+                        width: Math.min(implicitWidth, clawd.tagMax - tag.textX - 4)
                         text: clawd.shortName
                         elide: Text.ElideRight
                         color: Theme.colors.text
@@ -507,7 +646,8 @@ Item {
             }
         }
 
-        // The figures the style does not draw (it holds at most maxFigures): counted near the door. The session list has them all.
+        // The figures the style does not draw (it holds at most maxFigures, and a Clawd that has no room left to stand in is left out):
+        // counted near the door, at its own size. The session list has every session.
         Rectangle {
             id: badge
             objectName: "overflowBadge"
@@ -515,18 +655,20 @@ Item {
             x: office.style.badge.x
             y: office.style.badge.y
             z: 99999
-            width: badgeText.implicitWidth + 12
+            width: badgeText.implicitWidth + Theme.sizes.badgePad
             height: office.tagHeight + 2
             radius: Theme.radii.tag
             color: Theme.colors.tag
             border.width: 1
             border.color: Theme.colors.textMuted
+            scale: 1 / office.zoom
+            transformOrigin: Item.TopLeft
             Text {
                 id: badgeText
                 objectName: "overflowText"
                 textFormat: Text.PlainText
                 anchors.centerIn: parent
-                text: "+" + office.overflow
+                text: "+" + office.overflow + " more · see the list"
                 color: Theme.colors.text
                 font.pixelSize: Theme.fonts.label
                 font.weight: Font.DemiBold
@@ -536,15 +678,15 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 QQC2.ToolTip {
+                    objectName: "overflowTip"
                     visible: badgeHit.containsMouse
                     delay: 300
-                    text: office.overflow + " more Clawds than the office holds. The list shows every session."
+                    text: office.overflowText
                 }
             }
             Accessible.role: Accessible.StaticText
-            Accessible.name: office.overflow + " more Clawds than the office draws"
+            Accessible.name: office.overflowText
         }
-
     }
 
     Canvas {

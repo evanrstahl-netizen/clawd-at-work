@@ -28,6 +28,7 @@ export const OPEN_ROW = [200, 80, 80, 80];
 // spec: {
 //   chrome         the height of everything that does not change with the level: padding, header, lines between sections, spacing
 //   officeWidth, officeHeight   the office at full size
+//   minWidth       the narrowest the popup's content is (a smaller office is centred on a band of that width)
 //   side           the popup's width less the office's (the card's padding)
 //   list           { full, compact }: the session list's height at 6 rows and at 3
 //   services       { full, folded } the Services section's height unfolded and folded, or null when there are no services
@@ -44,7 +45,7 @@ export function pickLevel(spec, avail) {
     const lv = LEVELS[i];
     const services = spec.services ? (lv.folded ? spec.services.folded : spec.services.full) : 0;
     const height = spec.chrome + Math.round(spec.officeHeight * lv.zoom) + (lv.rows === 6 ? spec.list.full : spec.list.compact) + services;
-    const width = Math.round(spec.officeWidth * lv.zoom) + spec.side;
+    const width = Math.max(Math.round(spec.officeWidth * lv.zoom), spec.minWidth || 0) + spec.side;
     all.push({
       index: i, zoom: lv.zoom, rows: lv.rows, folded: lv.folded && !!spec.services, compact: i > 0, width: width, height: height,
       fits: height <= limitH && width <= limitW, roomy: height + OPEN_ROW[i] <= limitH && width <= limitW,

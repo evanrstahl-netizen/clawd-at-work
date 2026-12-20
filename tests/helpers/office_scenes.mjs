@@ -71,25 +71,42 @@ export function hitBox(o) {
   return { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 + TAG_STRIP };
 }
 
-// How much of `box` no box in `above` covers, counted on a 1 px grid.
-function free(box, above) {
-  let seen = 0;
-  let total = 0;
-  for (let y = box.y0; y < box.y1; y += 1) {
-    for (let x = box.x0; x < box.x1; x += 1) {
-      total++;
-      if (!above.some((a) => x >= a.x0 && x < a.x1 && y >= a.y0 && y < a.y1)) seen++;
+// The area of `box` that no box in `above` covers, exactly: the boxes' edges cut `box` into cells, and a cell is free when none of
+// them holds it (written independently of office.mjs, which measures the same thing for placing).
+function freeArea(box, above) {
+  const hits = above.filter((a) => a.x0 < box.x1 && a.x1 > box.x0 && a.y0 < box.y1 && a.y1 > box.y0);
+  if (hits.length === 0) return (box.x1 - box.x0) * (box.y1 - box.y0);
+  const xs = new Set([box.x0, box.x1]);
+  const ys = new Set([box.y0, box.y1]);
+  for (const a of hits) {
+    xs.add(Math.min(box.x1, Math.max(box.x0, a.x0)));
+    xs.add(Math.min(box.x1, Math.max(box.x0, a.x1)));
+    ys.add(Math.min(box.y1, Math.max(box.y0, a.y0)));
+    ys.add(Math.min(box.y1, Math.max(box.y0, a.y1)));
+  }
+  const X = [...xs].sort((p, q) => p - q);
+  const Y = [...ys].sort((p, q) => p - q);
+  let area = 0;
+  for (let i = 0; i + 1 < X.length; i++) {
+    for (let j = 0; j + 1 < Y.length; j++) {
+      const cx = (X[i] + X[i + 1]) / 2;
+      const cy = (Y[j] + Y[j + 1]) / 2;
+      if (!hits.some((a) => cx > a.x0 && cx < a.x1 && cy > a.y0 && cy < a.y1)) area += (X[i + 1] - X[i]) * (Y[j + 1] - Y[j]);
     }
   }
-  return { seen, total };
+  return area;
 }
 
 // The share of entry i's sprite, and of its whole click box, that the click boxes of entries 0..i-1 (the ones drawn above it) leave free.
 export function clickable(figures, i) {
   const above = figures.slice(0, i).map(hitBox);
-  const sprite = free(spriteBox(figures[i]), above);
-  const whole = free(hitBox(figures[i]), above);
-  return { sprite: sprite.seen / sprite.total, whole: whole.seen / whole.total, spriteSeen: sprite.seen, spriteTotal: sprite.total, wholeSeen: whole.seen, wholeTotal: whole.total };
+  const s = spriteBox(figures[i]);
+  const h = hitBox(figures[i]);
+  const spriteTotal = (s.x1 - s.x0) * (s.y1 - s.y0);
+  const wholeTotal = (h.x1 - h.x0) * (h.y1 - h.y0);
+  const spriteSeen = freeArea(s, above);
+  const wholeSeen = freeArea(h, above);
+  return { sprite: spriteSeen / spriteTotal, whole: wholeSeen / wholeTotal, spriteSeen, spriteTotal, wholeSeen, wholeTotal };
 }
 
 // The guarantee: every figure inside the scene (name tag too), no two on one spot, at least a third of its sprite and of its whole
@@ -106,6 +123,7 @@ export function checkCrowd(figures, style, label) {
     assert.ok(o.px === 2 || o.px === 3 || o.px === 4, `${where}: px`);
     const key = o.left + ',' + o.top;
     assert.ok(!keys.has(key), `${where}: ${key} is taken by another Clawd`);
+    assert.ok(o.tagMax >= 14 && o.tagMax <= 98, `${where}: tagMax ${o.tagMax}`);
     keys.add(key);
     const c = clickable(figures, i);
     assert.ok(c.spriteSeen * 3 >= c.spriteTotal, `${where}: only ${c.sprite.toFixed(2)} of its sprite is clickable`);

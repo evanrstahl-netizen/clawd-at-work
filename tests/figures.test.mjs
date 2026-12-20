@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeAgents, track, emptyBook, chip, chipOf, agentsOf, leadStation, figuresOf, letterIndex, MAX_AGENTS, MAX_ID, MAX_TYPE, MAX_DETAIL,
+  normalizeAgents, track, emptyBook, chip, chipOf, agentsOf, leadStation, figuresOf, letterIndex, leadKey, agentKey, MAX_AGENTS, MAX_ID, MAX_TYPE, MAX_DETAIL,
 } from '../package/contents/code/figures.mjs';
 import { accents, colors } from '../package/contents/code/theme.mjs';
 import { GOLD, BLUE, sess } from './helpers/office_scenes.mjs';
@@ -108,24 +108,41 @@ test('track does not change the book it is given', () => {
 
 // ---- subagent numbers ----
 
-test('numbers: a1, a2 ... in the order the agents are first seen; a number stays with its agent', () => {
+test('numbers: a1, a2 ... in the order the agents are first seen; a number stays with its agent; a free one is reused', () => {
   const s = (agents) => ({ session_id: 'a', agents: agents.map((id) => ({ id, activity: 'read' })) });
+  const tags = (agents, book) => agentsOf(s(agents), book).map((a) => a.tag);
   let book = track(undefined, [s(['x', 'y', 'z'])]);
-  assert.deepEqual(agentsOf(s(['x', 'y', 'z']), book).map((a) => a.tag), ['a1', 'a2', 'a3']);
+  assert.deepEqual(tags(['x', 'y', 'z'], book), ['a1', 'a2', 'a3']);
   // x ends: y and z keep their numbers
   book = track(book, [s(['y', 'z'])]);
-  assert.deepEqual(agentsOf(s(['y', 'z']), book).map((a) => a.tag), ['a2', 'a3']);
-  // a new one is the next number, not the free one
+  assert.deepEqual(tags(['y', 'z'], book), ['a2', 'a3']);
+  // a new one takes the lowest number that is free (a1), not the next one up
   book = track(book, [s(['y', 'z', 'w'])]);
-  assert.deepEqual(agentsOf(s(['y', 'z', 'w']), book).map((a) => a.tag), ['a2', 'a3', 'a4']);
-  // two new ones in one poll are numbered in the list's order
+  assert.deepEqual(tags(['y', 'z', 'w'], book), ['a2', 'a3', 'a1']);
+  // two new ones in one poll are numbered in the list's order: the next free numbers
   book = track(book, [s(['y', 'z', 'w', 'p', 'q'])]);
-  assert.deepEqual(agentsOf(s(['y', 'z', 'w', 'p', 'q']), book).map((a) => a.tag), ['a2', 'a3', 'a4', 'a5', 'a6']);
-  // none left: the count starts again
+  assert.deepEqual(tags(['y', 'z', 'w', 'p', 'q'], book), ['a2', 'a3', 'a1', 'a4', 'a5']);
+  // none left: the numbers start again
   book = track(book, [s([])]);
   assert.deepEqual(book.numbers, {});
   book = track(book, [s(['m', 'n'])]);
-  assert.deepEqual(agentsOf(s(['m', 'n']), book).map((a) => a.tag), ['a1', 'a2']);
+  assert.deepEqual(tags(['m', 'n'], book), ['a1', 'a2']);
+});
+
+test('numbers never run past the number of subagents a session has at one time, however many come and go', () => {
+  const s = (ids) => ({ session_id: 'a', agents: ids.map((id) => ({ id, activity: 'read' })) });
+  let book;
+  let live = [];
+  let top = 0;
+  for (let i = 0; i < 400; i++) {
+    live = live.concat(['n' + i]);
+    if (live.length > 3) live = live.slice(1);        // always at most three running: a new one starts as the oldest ends
+    book = track(book, [s(live)]);
+    const nums = agentsOf(s(live), book).map((a) => Number(a.tag.slice(1)));
+    top = Math.max(top, ...nums);
+    assert.equal(new Set(nums).size, nums.length, `step ${i}: two agents share a number`);
+  }
+  assert.ok(top <= 4, `the highest number was a${top}`);
 });
 
 test('numbers count per session', () => {
@@ -243,4 +260,21 @@ test('leadStation does not change what it is given', () => {
   leadStation(s, normalizeAgents(s));
   figuresOf([s], track(undefined, [s]));
   assert.deepEqual(s, copy);
+});
+
+test('figure keys: an id with a colon or a percent sign never makes the key of another figure', () => {
+  assert.equal(leadKey('a'), 'L:a');
+  assert.equal(agentKey('a', 'x'), 'S:a:x');
+  // ('a:b', 'c') and ('a', 'b:c') are different figures
+  assert.notEqual(agentKey('a:b', 'c'), agentKey('a', 'b:c'));
+  assert.notEqual(agentKey('a%3Ab', 'c'), agentKey('a:b', 'c'));
+  assert.notEqual(leadKey('a:b'), leadKey('a%3Ab'));
+  const sessions = [
+    { session_id: 'a:b', project: 'p', station: 'think', agents: [{ id: 'c', activity: 'read' }] },
+    { session_id: 'a', project: 'p', station: 'think', agents: [{ id: 'b:c', activity: 'read' }] },
+    { session_id: 'a%3Ab', project: 'p', station: 'think', agents: [{ id: 'c', activity: 'read' }] },
+  ];
+  const keys = figuresOf(sessions, track(undefined, sessions)).map((f) => f.key);
+  assert.equal(new Set(keys).size, keys.length, keys.join(' | '));
+  assert.equal(keys.length, 6);
 });

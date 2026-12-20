@@ -79,8 +79,9 @@ export function normalizeAgents(s) {
 //
 // A session gets the lowest free letter when it is first seen, keeps it while it exists and gives it back when it ends. The
 // letter counts from 0 (A); `chip()` turns it into the text of the chip and the accent. A session's subagents are numbered in
-// the order they are first seen (a1, a2 ...), and keep their number until they end; the count starts again at a1 when a
-// session has no subagent left.
+// the order they are first seen (a1, a2 ...), and keep their number until they end; a number that is free again goes to the next
+// subagent that starts (the lowest one), so the numbers of a session never run past the number of its subagents at one time,
+// and they start again at a1 when a session has no subagent left.
 
 export function emptyBook() {
   return { letters: {}, numbers: {} };
@@ -90,6 +91,20 @@ export function emptyBook() {
 // name (`__proto__` would be no property at all).
 function key(id) {
   return '$' + id;
+}
+
+// A figure's key: the lead of a session, or one of its agents. Both ids are untrusted text, so a `:` (and the `%` that escapes it)
+// in them is escaped and two different ids never make one key.
+function esc(id) {
+  return String(id).replace(/%/g, '%25').replace(/:/g, '%3A');
+}
+
+export function leadKey(sid) {
+  return 'L:' + esc(sid);
+}
+
+export function agentKey(sid, agentId) {
+  return 'S:' + esc(sid) + ':' + esc(agentId);
 }
 
 // The index of the letter of `sid` in a book, or -1 when the book has not seen it.
@@ -130,20 +145,26 @@ export function track(prev, sessions) {
   for (let i = 0; i < list.length; i++) {
     const sk = key(list[i].session_id);
     const agents = normalizeAgents(list[i]);
-    if (agents.length === 0) continue;                // nothing running: the count starts again
-    const was = has(before.numbers, sk) ? before.numbers[sk] : { next: 1, ids: {} };
+    if (agents.length === 0) continue;                // nothing running: the numbers start again
+    const was = has(before.numbers, sk) ? before.numbers[sk] : { ids: {} };
     const ids = {};
-    let next = was.next;
-    for (let k = 0; k < agents.length; k++) {
+    const taken = {};
+    for (let k = 0; k < agents.length; k++) {           // an agent that is still there keeps its number
       const ak = key(agents[k].id);
-      if (has(was.ids, ak)) {
+      if (has(was.ids, ak) && !taken[was.ids[ak]]) {
         ids[ak] = was.ids[ak];
-      } else {
-        ids[ak] = next;
-        next++;
+        taken[was.ids[ak]] = true;
       }
     }
-    numbers[sk] = { next: next, ids: ids };
+    let free = 1;
+    for (let k = 0; k < agents.length; k++) {           // a new one takes the lowest number that is free, in the order of the list
+      const ak = key(agents[k].id);
+      if (has(ids, ak)) continue;
+      while (taken[free]) free++;
+      ids[ak] = free;
+      taken[free] = true;
+    }
+    numbers[sk] = { ids: ids };
   }
   return { letters: letters, numbers: numbers };
 }
@@ -205,14 +226,14 @@ export function figuresOf(sessions, book) {
     const project = text(s.project, 200);
     const station = leadStation(s, agents);
     leads.push({
-      key: 'L:' + s.session_id, kind: 'lead', sid: s.session_id, agentId: '', station: station, pose: LEAD_POSE[station], scarf: scarf,
+      key: leadKey(s.session_id), kind: 'lead', sid: s.session_id, agentId: '', station: station, pose: LEAD_POSE[station], scarf: scarf,
       label: project.slice(0, SHORT_LENGTH), project: project, letter: c.letter, accent: c.accent,
     });
     for (let k = 0; k < agents.length; k++) {
       const a = agents[k];
       const at = agentStation(a);
       subs.push({
-        key: 'S:' + s.session_id + ':' + a.id, kind: 'sub', sid: s.session_id, agentId: a.id, station: at, pose: agentPose(at),
+        key: agentKey(s.session_id, a.id), kind: 'sub', sid: s.session_id, agentId: a.id, station: at, pose: agentPose(at),
         scarf: scarf, label: a.tag, project: project, letter: c.letter, accent: c.accent,
       });
     }

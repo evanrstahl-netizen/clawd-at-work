@@ -120,7 +120,10 @@ const wide = {
     web: { lead: classicZones(0).web.lead, sub: zone(1, row(850, 204, 2, 36, 2), row(850, 236, 2, 36, 2)) },
     read: { lead: classicZones(0).read.lead, sub: zone(1, row(922, 204, 2, 36, 5)) },
     bash: { lead: classicZones(0).bash.lead, sub: zone(1, row(1102, 204, 2, 36, 3)) },
-    write: { lead: classicZones(0).write.lead, sub: zone(1, row(983, 290, 2, 44, 4), row(983, 380, 2, 44, 4)) },
+    write: {
+      lead: classicZones(0).write.lead,
+      sub: zone(1, row(983, 290, 2, 44, 4), row(983, 380, 2, 44, 4), row(860, 308, 2, 36, 3), row(860, 340, 2, 36, 3), row(860, 372, 2, 36, 3)),
+    },
     think: { lead: classicZones(0).think.lead, sub: zone(1, row(1170, 340, 2, 42, 2)) },
     meeting: { lead: classicZones(0).meeting.lead, sub: zone(-1, row(276, 366, 2, 50, 3), row(226, 366, 2, 0, 1)) },
     waiting: { lead: classicZones(0).waiting.lead, sub: zone(-1, row(172, 366, 2, 40, 3)) },
@@ -128,42 +131,49 @@ const wide = {
 };
 
 // Two floors: the shipped room on the ground floor (leads, the meeting room, the door), a low loft above it for the subagents
-// (a window, three bookcases, a board, a bank of terminals, four benches of laptops) and a lift tower beside them. 872 x 640.
+// (a window, three bookcases, a board, a bank of terminals, four benches of laptops with a second row of writers in front of them)
+// and a lift tower beside them: a Clawd that changes floor walks to the lift, rides it and walks out. 872 x 672.
 const floors = {
   id: 'floors',
   name: 'Two floors',
   summary: 'Leads on the ground floor, subagents in a loft above',
   width: 872,
-  height: 640,
+  height: 672,
   room: 'office-floors.svg',
-  windows: [{ kind: 'ribbon', x: 60, y: 24, w: 112, h: 36 }, { kind: 'tall', x: 692, y: 276, w: 80, h: 88 }],
+  windows: [{ kind: 'ribbon', x: 60, y: 24, w: 112, h: 36 }, { kind: 'tall', x: 692, y: 308, w: 80, h: 88 }],
   lamps: [
     { x0: 172, x1: 184, y0: 0, y1: 24 }, { x0: 396, x1: 408, y0: 0, y1: 24 }, { x0: 596, x1: 608, y0: 0, y1: 24 },
-    { x0: 208, x1: 220, y0: 240, y1: 264 }, { x0: 352, x1: 364, y0: 240, y1: 264 }, { x0: 552, x1: 564, y0: 240, y1: 264 }, { x0: 672, x1: 684, y0: 240, y1: 264 },
+    { x0: 208, x1: 220, y0: 272, y1: 296 }, { x0: 352, x1: 364, y0: 272, y1: 296 }, { x0: 552, x1: 564, y0: 272, y1: 296 },
+    { x0: 672, x1: 684, y0: 272, y1: 296 },
   ],
   labels: [].concat(
-    classic.labels.map((l) => ({ x: l.x, y: l.y + 240, text: l.text })),
+    classic.labels.map((l) => ({ x: l.x, y: l.y + 272, text: l.text })),
     [
       { x: 60, y: 6, text: 'Loft window · web' },
       { x: 228, y: 6, text: 'Library · reading' },
       { x: 484, y: 6, text: 'Board · thinking' },
       { x: 612, y: 6, text: 'Terminals · shell' },
-      { x: 716, y: 6, text: 'Bullpen · writing' },
+      { x: 8, y: 244, text: 'Bullpen · writing' },
       { x: 838, y: 6, text: 'Lift' },
     ],
   ),
-  door: { cx: 32, feet: 476 },
-  badge: { x: 112, y: 623 },
+  door: { cx: 32, feet: 508 },
+  badge: { x: 112, y: 655 },
   maxFigures: 40,
-  bands: [{ min: 100, max: 208 }, { min: 460, max: 640 }],
-  zones: Object.assign(classicZones(240), {
-    web: { lead: classicZones(240).web.lead, sub: zone(1, row(76, 116, 2, 40, 3)) },
-    read: { lead: classicZones(240).read.lead, sub: zone(1, row(224, 116, 2, 40, 2), row(320, 116, 2, 40, 2), row(416, 116, 2, 40, 2)) },
-    think: { lead: classicZones(240).think.lead, sub: zone(1, row(520, 116, 2, 40, 2)) },
-    bash: { lead: classicZones(240).bash.lead, sub: zone(1, row(620, 116, 2, 40, 4)) },
-    write: { lead: classicZones(240).write.lead, sub: zone(1, row(68, 206, 2, 40, 4), row(244, 206, 2, 40, 4), row(420, 206, 2, 40, 4), row(596, 206, 2, 40, 4)) },
-    meeting: { lead: classicZones(240).meeting.lead, sub: zone(-1, row(276, 606, 2, 50, 3), row(226, 606, 2, 0, 1)) },
-    waiting: { lead: classicZones(240).waiting.lead, sub: zone(-1, row(172, 606, 2, 40, 3)) },
+  bands: [{ min: 100, max: 244 }, { min: 492, max: 672 }],
+  lift: { cx: 846, feet: [204, 628] },
+  zones: Object.assign(classicZones(272), {
+    web: { lead: classicZones(272).web.lead, sub: zone(1, row(76, 116, 2, 36, 4)) },
+    read: { lead: classicZones(272).read.lead, sub: zone(1, row(224, 116, 2, 36, 7)) },
+    think: { lead: classicZones(272).think.lead, sub: zone(1, row(484, 116, 2, 36, 3)) },
+    bash: { lead: classicZones(272).bash.lead, sub: zone(1, row(640, 116, 2, 36, 4)) },
+    write: {
+      lead: classicZones(272).write.lead,
+      sub: zone(1, row(68, 206, 2, 40, 4), row(244, 206, 2, 40, 4), row(420, 206, 2, 40, 4), row(596, 206, 2, 40, 4),
+                row(148, 238, 2, 40, 2), row(244, 238, 2, 40, 4), row(420, 238, 2, 40, 4), row(596, 238, 2, 40, 4)),
+    },
+    meeting: { lead: classicZones(272).meeting.lead, sub: zone(-1, row(276, 638, 2, 50, 3), row(226, 638, 2, 0, 1)) },
+    waiting: { lead: classicZones(272).waiting.lead, sub: zone(-1, row(172, 638, 2, 40, 3)) },
   }),
 };
 
@@ -191,14 +201,14 @@ const open = {
     { x: 264, y: 6, text: 'Library corner · reading' },
     { x: 572, y: 6, text: 'Terminal row · shell' },
     { x: 880, y: 6, text: 'Window · web' },
-    { x: 8, y: 262, text: 'Door · needs you' },
+    { x: 16, y: 362, text: 'Door · needs you' },
     { x: 340, y: 480, text: 'Desk island · writing' },
     { x: 72, y: 545, text: 'Meeting room · the lead briefs its subagents' },
     { x: 724, y: 545, text: 'Coffee · finished' },
     { x: 912, y: 545, text: 'Couch · idle' },
   ],
   door: { cx: 32, feet: 236 },
-  badge: { x: 112, y: 262 },
+  badge: { x: 120, y: 362 },
   maxFigures: 40,
   bands: [{ min: 222, max: 540 }],
   zones: {
@@ -208,7 +218,7 @@ const open = {
     web: { lead: zone(1, row(904, R1, 3, -84, 1), row(940, R2, 3, -40, 2)), sub: zone(1, row(976, R1, 2, 40, 1), row(930, R2, 2, 40, 2)) },
     write: { lead: zone(-1, row(376, 452, 4, 102, 3)), sub: zone(-1, row(470, 452, 3, 58, 5)) },
     meeting: { lead: zone(-1, row(256, 524, 4, 100, 1)), sub: zone(-1, row(84, 526, 3, 56, 3), row(36, 526, 3, 0, 1)) },
-    waiting: { lead: zone(-1, row(88, 364, 4, 100, 2)), sub: zone(-1, row(176, 364, 3, 60, 3)) },
+    waiting: { lead: zone(-1, row(88, 340, 4, 100, 2)), sub: zone(-1, row(176, 340, 3, 60, 3)) },
     ready: { lead: zone(-1, row(500, 524, 4, 100, 2)) },
     done: { lead: zone(-1, row(760, 524, 4, 100, 2)) },
     error: { lead: zone(-1, row(560, 530, 4, 100, 1)) },

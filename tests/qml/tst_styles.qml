@@ -55,6 +55,7 @@ Item {
         backend: fake
         popupOpen: false
         officeStyle: config.officeStyle
+        placeClosed: true
         onOfficeStyleChosen: (id) => config.officeStyle = id
     }
 
@@ -148,11 +149,21 @@ Item {
             return found[0];
         }
 
+        // an item's rectangle in the office's coordinates
+        function rectIn(office, item) {
+            const p = item.mapToItem(office, 0, 0);
+            return { x0: p.x, y0: p.y, x1: p.x + item.width, y1: p.y + item.height };
+        }
+
+        function overlap(a, b, gap) {
+            return a.x0 < b.x1 + gap && a.x1 + gap > b.x0 && a.y0 < b.y1 + gap && a.y1 + gap > b.y0;
+        }
+
         // ---- size ----
 
         function test_the_popup_is_as_wide_as_the_office_of_its_style_plus_its_margins() {
             const widths = { open: 1040, classic: 820, wide: 1280, floors: 872 };
-            const heights = { open: 560, classic: 400, wide: 400, floors: 640 };
+            const heights = { open: 560, classic: 400, wide: 400, floors: 672 };
             const sizes = {};
             for (const id of root.styleIds) {
                 config.officeStyle = id;
@@ -172,7 +183,7 @@ Item {
                 sizes[id] = popup.implicitHeight;
             }
             // a taller office makes a taller popup, by exactly the difference of the offices
-            compare(sizes.floors - sizes.classic, 240);
+            compare(sizes.floors - sizes.classic, 272);
             compare(sizes.open - sizes.classic, 160);
             compare(sizes.wide, sizes.classic);
         }
@@ -420,6 +431,171 @@ Item {
             compare(fold.height, Theme.sizes.control);
             compare(fold.Accessible.name, "Services: 2 running · 1 stopped");
             compare(fold.activeFocusOnTab, true);
+        }
+
+        function test_a_popup_is_never_narrower_than_the_header_needs_and_a_smaller_office_is_centred_on_a_band() {
+            popup.availableWidth = 1366;
+            popup.availableHeight = 724;
+            for (const id of root.styleIds) {
+                config.officeStyle = id;
+                show(root.stressScene);
+                wait(30);
+                compare(popup.zoom, 0.5, id);
+                const office = one("office");
+                verify(office.width < Theme.sizes.popupMin, id + ": the office is " + office.width + " wide");
+                compare(popup.contentWidth, Theme.sizes.popupMin, id);
+                compare(popup.implicitWidth, Theme.sizes.popupMin + 32, id);
+                const band = one("officeBand");
+                compare(band.width, Theme.sizes.popupMin);
+                compare(band.height, office.height);
+                compare(band.narrower, true);
+                // centred, whole pixels, and the corners of the office are painted in the band's colour
+                compare(office.x, Math.round((band.width - office.width) / 2), id);
+                compare(String(office.cornerColor), String(Theme.colors.scene));
+                // the header has its room: the title is not covered by the buttons
+                const title = named("headerTitle")[0];
+                const first = one("newSessionButton");
+                const tp = title.mapToItem(popup, 0, 0);
+                const bp = first.mapToItem(popup, 0, 0);
+                verify(tp.x + title.implicitWidth <= bp.x, id + ": the title is covered (" + (tp.x + title.implicitWidth) + " against " + bp.x + ")");
+                verify(!one("headerSummary").truncated, id + ": the summary is cut");
+                // and the detail column of a row has room to say something
+                const detail = named("rowDetail")[0];
+                verify(detail.width >= 220, id + ": the detail has " + detail.width + " px");
+            }
+            // at full size the office fills the popup and there is no band
+            popup.availableWidth = 0;
+            popup.availableHeight = 0;
+            config.officeStyle = "classic";
+            wait(30);
+            compare(one("officeBand").narrower, false);
+            compare(String(one("office").cornerColor), String(Theme.colors.card));
+        }
+
+        // The zoom is chosen from the screen and the style only: opening a row, the Recently finished list or the Services section,
+        // or a different number of sessions, never changes it (the lists scroll instead)
+        function test_the_zoom_never_follows_what_the_popup_holds() {
+            const rows = [];
+            for (let i = 0; i < 8; i++) rows.push({ endedAt: i });
+            for (const [w, h] of [[1920, 1036], [1366, 724], [1280, 700]]) {
+                popup.availableWidth = w;
+                popup.availableHeight = h;
+                for (const id of root.styleIds) {
+                    config.officeStyle = id;
+                    show(root.stressScene);
+                    wait(30);
+                    const zoom = popup.zoom;
+                    const level = popup.level.index;
+                    show(root.stressScene, "m1");                      // a row with five agents open
+                    wait(30);
+                    compare(popup.zoom, zoom, id + " with a row open at " + w + "x" + h);
+                    popup.recentOpen = true;
+                    for (let i = 0; i < 8; i++) fake.endedModel.append({ key: "e" + i, project: "p" + i, acctLabel: "Work", acctColor: "#5aa9e6", stateText: "Finished", stateColor: "#27ae60", endedText: "ended 1 h ago", totalText: "5 m in all", tip: "" });
+                    wait(30);
+                    compare(popup.zoom, zoom, id + " with the Recently finished list open");
+                    popup.servicesOpen = true;
+                    wait(30);
+                    compare(popup.zoom, zoom, id + " with Services open");
+                    show(root.normalScene);                            // fewer sessions
+                    compare(popup.zoom, zoom, id + " with four sessions");
+                    show([root.normalScene[0]]);
+                    compare(popup.level.index, level, id + " with one session");
+                    popup.recentOpen = false;
+                    popup.servicesOpen = false;
+                    fake.endedModel.clear();
+                }
+            }
+        }
+
+        function test_in_compact_mode_the_recently_finished_list_shows_two_rows_and_the_popup_stays_in_the_room_that_is_left() {
+            popup.availableWidth = 1920;
+            popup.availableHeight = 1036;
+            config.officeStyle = "classic";
+            show(root.stressScene);
+            wait(30);
+            for (let i = 0; i < 8; i++) fake.endedModel.append({ key: "e" + i, project: "p" + i, acctLabel: "Work", acctColor: "#5aa9e6", stateText: "Finished", stateColor: "#27ae60", endedText: "ended 1 h ago", totalText: "5 m in all", tip: "" });
+            popup.recentOpen = true;
+            wait(80);
+            compare(one("recent").maxRows, 2);
+            verify(one("recentList").height <= 2 * Theme.sizes.recentRow + Theme.gaps.small + 0.5, "the list is " + one("recentList").height);
+            verify(popup.implicitHeight + 40 <= 1036, "the popup is " + popup.implicitHeight + " tall");
+            popup.recentOpen = false;
+            popup.availableHeight = 0;
+            popup.availableWidth = 0;
+            wait(30);
+            compare(one("recent").maxRows, Theme.sizes.recentRows);
+            popup.recentOpen = true;
+            wait(50);
+            compare(one("recent").maxRows, 4);
+            popup.recentOpen = false;
+            fake.endedModel.clear();
+        }
+
+        // At a zoom below 1 the art is scaled and the text is not: the tags are chips alone at their own size, the labels are text at its
+        // own size and only those that fit are there, and none at 0.5
+        function test_below_zoom_1_the_tags_and_the_labels_are_real_text_over_the_scaled_art() {
+            popup.availableWidth = 1920;
+            popup.availableHeight = 1036;
+            config.officeStyle = "floors";
+            show(root.normalScene);
+            wait(30);
+            compare(popup.zoom, 0.75);
+            let office = one("office");
+            compare(one("world").scale, 0.75);
+            const clawds = named("clawd");
+            verify(clawds.length >= 13);
+            for (const c of clawds) {
+                const tag = collect(c, function (it) { return it.objectName === "clawdTag"; })[0];
+                verify(Math.abs(tag.scale * 0.75 - 1) < 1e-9, "the tag of " + c.key + " is scaled " + tag.scale);
+                compare(tag.width, 14, c.key + ": the tag is its chip alone");
+                compare(collect(c, function (it) { return it.objectName === "tagText"; })[0].visible, false);
+                const chip = collect(tag, function (it) { return it.objectName === "clawdChipText"; })[0];
+                compare(chip.font.pixelSize, 9);
+            }
+            // labels: text at its own size, the ones that fit, none overlapping
+            const labels = named("stationLabel");
+            verify(labels.length >= 3 && labels.length < office.style.labels.length, "labels at 0.75: " + labels.length);
+            const rects = labels.map(function (l) { return Object.assign(rectIn(office, l), { text: l.text }); });
+            for (let i = 0; i < labels.length; i++) {
+                verify(Math.abs(labels[i].parent.scale * 0.75 - 1) < 1e-9, "label scale");
+                verify(rects[i].x0 >= 0 && rects[i].x1 <= office.width, "'" + rects[i].text + "' leaves the scene at 0.75");
+                for (let j = i + 1; j < labels.length; j++) verify(!overlap(rects[i], rects[j], 2), "'" + rects[i].text + "' touches '" + rects[j].text + "'");
+            }
+            // at 0.5 there are no labels, and the tags are still chips
+            popup.availableWidth = 1366;
+            popup.availableHeight = 724;
+            wait(30);
+            compare(popup.zoom, 0.5);
+            compare(named("stationLabel").length, 0);
+            for (const c of named("clawd")) compare(collect(c, function (it) { return it.objectName === "clawdTag"; })[0].width, 14);
+            // the hit box still holds the tag: its strip is longer so that it covers the chip at its own size
+            const c0 = named("clawd")[0];
+            compare(c0.height, c0.spriteH + 2 + 14 / 0.5);
+            // back at full size: the labels and the full tags are there again
+            popup.availableWidth = 0;
+            popup.availableHeight = 0;
+            wait(30);
+            compare(named("stationLabel").length, one("office").style.labels.length);
+        }
+
+        function test_the_keyboard_focus_goes_back_to_the_style_button_when_its_menu_closes() {
+            const button = one("styleButton");
+            popup.toggleStyleMenu();
+            tryCompare(named("style-open")[0], "activeFocus", true, 2000);
+            keyClick(Qt.Key_Escape);
+            compare(popup.styleMenuOpen, false);
+            tryCompare(button, "activeFocus", true, 2000);
+            // after a choice, too
+            popup.toggleStyleMenu();
+            tryCompare(named("style-open")[0], "activeFocus", true, 2000);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Return);
+            compare(config.officeStyle, "classic");
+            tryCompare(button, "activeFocus", true, 2000);
+            // and after a click outside
+            popup.toggleStyleMenu();
+            mouseClick(one("styleMenu"), 3, 3);
+            tryCompare(button, "activeFocus", true, 2000);
         }
 
         function test_without_services_there_is_nothing_to_fold() {

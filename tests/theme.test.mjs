@@ -100,9 +100,9 @@ test('the columns of the session list and of the Recently finished list come fro
   assert.ok(Number.isInteger(sizes.recentRows) && sizes.recentRows >= 3);
   // the Recently finished row: a dot, the project, the account, the state (what is left), the total and the end, five gaps, two paddings
   const fixed = 2 * gaps.large + sizes.dot + sizes.colProject + sizes.colAccount + sizes.colTotal + sizes.colEnded + 5 * gaps.large;
-  assert.ok(sizes.scene - fixed >= 200, `the state text has ${sizes.scene - fixed} px`);
-  // a session row: a dot, three columns and the detail (what is left, at least 300)
-  assert.ok(sizes.scene - (2 * gaps.large + sizes.dot + sizes.colProject + sizes.colAccount + sizes.colState + 4 * gaps.large) >= 300);
+  assert.ok(sizes.popupMin - fixed >= 150, `the state text has ${sizes.popupMin - fixed} px`);
+  // a session row: a dot, three columns, the detail (what is left, at least 220: the count of agents has its own column beside it)
+  assert.ok(sizes.popupMin - (2 * gaps.large + sizes.dot + sizes.colProject + sizes.colAccount + sizes.colState + sizes.colAgents + 5 * gaps.large) >= 220);
 });
 
 test('the tooltip delays are in the theme, the one on the strip quicker than the others', () => {
@@ -156,7 +156,7 @@ test('the accents stay clear of the scarf colours (gold and blue), Clawd\'s oran
 
 test('the office numbers: a crowd threshold, a walk, the time to leave, the agent lines of an opened row', () => {
   assert.ok(Number.isInteger(office.crowdThreshold) && office.crowdThreshold >= 12 && office.crowdThreshold <= 16);
-  assert.ok(office.walkMs > 0 && office.leaveMs > office.walkMs && office.leaveMs <= office.walkMs + 1000);
+  assert.ok(office.walkMs > 0 && office.rideMs > 0 && office.leaveMs >= office.walkMs + office.rideMs + 200 && office.leaveMs <= office.walkMs + office.rideMs + 1000);
   assert.ok(Number.isInteger(office.agentLines) && office.agentLines >= 6 && office.agentLines <= 10);
   assert.ok(Number.isInteger(office.agentLine) && office.agentLine >= 18 && office.agentLine < sizes.control);
 });

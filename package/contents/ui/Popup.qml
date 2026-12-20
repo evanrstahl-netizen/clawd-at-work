@@ -34,6 +34,8 @@ Item {
     // The room the screen leaves for the popup (the screen the widget is on, less the panels), set by main.qml; 0 is no limit.
     property real availableWidth: 0
     property real availableHeight: 0
+    // For tests and the docs' pictures: place the Clawds while the popup is closed too (see Office.placeClosed)
+    property bool placeClosed: false
 
     // The session whose row is expanded and whose name tag is highlighted
     property string selectedId: ""
@@ -51,7 +53,10 @@ Item {
     property bool servicesOpen: false
     readonly property bool servicesFolded: level.folded && !servicesOpen && !(backend && backend.confirm)
 
-    implicitWidth: officeScene.scaledWidth + 2 * Theme.gaps.card
+    // The popup's content is as wide as its office at this zoom, but never narrower than the header and the list need
+    // (Theme.sizes.popupMin): a smaller office is centred on a band of that width.
+    readonly property int contentWidth: Math.max(officeScene.scaledWidth, Theme.sizes.popupMin)
+    implicitWidth: contentWidth + 2 * Theme.gaps.card
     implicitHeight: column.implicitHeight + 2 * Theme.gaps.card
     Layout.minimumWidth: implicitWidth
     Layout.preferredWidth: implicitWidth
@@ -59,30 +64,21 @@ Item {
     Layout.minimumHeight: implicitHeight
     Layout.preferredHeight: implicitHeight
 
-    // The room the list has when a row is open in compact mode: what the screen leaves less all the rest of the popup
-    readonly property real listRoom: availableHeight > 0
-        ? availableHeight - Compact.FRAME_MARGIN - (level.height - levelSpec.list.compact) : 100000
-
-    // The list's height for `rows` rows when none of its rows is open: what compact mode compares with the room.
+    // The list's height for `rows` rows. It is the same whatever the list holds (and the Recently finished line whether or not it is
+    // open): the zoom and the rows are chosen from the screen and the style only, so opening a row or a list never changes them.
     function listHeightFor(rows) {
-        const n = list.count;
-        return n > rows ? rows * rowHeight + (rows - 1) * rowSpacing : n === 0 ? rowHeight : n * rowHeight + (n - 1) * rowSpacing;
+        return rows * rowHeight + (rows - 1) * rowSpacing;
     }
 
     // The parts of the popup's height, level by level (code/compact.mjs picks the first level that fits the screen): everything that
-    // does not change with the level is `chrome`.
+    // does not change with the level is `chrome`. (The error strip under the header is not in it: it is there for five seconds.)
     readonly property bool hasServices: servicesSection.model !== null && servicesSection.model.count > 0
     readonly property var levelSpec: {
-        let items = 2;            // the header and the office
+        let items = 3;            // the header, the office and the list
         let chrome = 2 * Theme.gaps.card + headerBlock.implicitHeight;
-        if (errorStrip.visible) {
-            items += 1;
-            chrome += errorStrip.Layout.preferredHeight;
-        }
-        items += 1;               // the list
         if (recentSection.visible) {
             items += 1;
-            chrome += recentSection.implicitHeight;
+            chrome += Theme.sizes.control;
         }
         if (hasServices) {
             items += 2;           // the line above Services, and the section (or its folded line)
@@ -93,11 +89,19 @@ Item {
             chrome: chrome,
             officeWidth: style.width,
             officeHeight: style.height,
+            minWidth: Theme.sizes.popupMin,
             side: 2 * Theme.gaps.card,
             list: { full: listHeightFor(6), compact: listHeightFor(3) },
             services: hasServices ? { full: servicesSection.implicitHeight, folded: Theme.sizes.control } : null,
         };
     }
+
+    // The room the list has when a row is open in compact mode: what the screen leaves less all the rest of the popup (and an
+    // open Recently finished list)
+    readonly property real listRoom: availableHeight > 0
+        ? availableHeight - Compact.FRAME_MARGIN - (level.height - levelSpec.list.compact)
+          - (recentSection.listShown ? recentSection.implicitHeight - Theme.sizes.control : 0)
+        : 100000
 
     // The New session menu is open, or the Office style menu
     property bool menuOpen: false
@@ -124,6 +128,12 @@ Item {
         styleMenuOpen = !styleMenuOpen;
     }
 
+    // The Office style menu closes (a choice, Escape or a click outside): the keyboard focus goes back to its button
+    function closeStyleMenu() {
+        styleMenuOpen = false;
+        styleButton.forceActiveFocus();
+    }
+
     onPopupOpenChanged: {
         if (!popupOpen) {
             menuOpen = false;
@@ -145,7 +155,7 @@ Item {
         id: column
         x: Theme.gaps.card
         y: Theme.gaps.card
-        width: officeScene.scaledWidth
+        width: popup.contentWidth
         spacing: Theme.gaps.large
 
         // The header: the title and the three buttons, then one line for the summary (left, under the title) and the GPU line
@@ -162,6 +172,7 @@ Item {
                 spacing: Theme.gaps.large
 
                 Text {
+                    objectName: "headerTitle"
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: "Claude Code"
@@ -281,20 +292,35 @@ Item {
             }
         }
 
-        Office {
-            id: officeScene
-            objectName: "office"
-            styleId: popup.officeStyle
-            zoom: popup.zoom
-            Layout.preferredWidth: scaledWidth
-            Layout.preferredHeight: scaledHeight
-            sessions: popup.backend ? popup.backend.sessions : []
-            popupOpen: popup.popupOpen
-            quiet: popup.backend ? popup.backend.quiet : false
-            selectedId: popup.selectedId
-            onGoRequested: (sid) => {
-                popup.selectedId = sid;
-                popup.backend.go(sid);
+        // The office, centred on a band of the scene's colour when it is narrower than the popup (compact mode at 0.75 or 0.5)
+        Item {
+            id: officeBand
+            objectName: "officeBand"
+            Layout.preferredWidth: popup.contentWidth
+            Layout.preferredHeight: officeScene.scaledHeight
+            readonly property bool narrower: officeScene.scaledWidth < popup.contentWidth
+            Rectangle {
+                anchors.fill: parent
+                visible: officeBand.narrower
+                radius: Theme.radii.panel
+                color: Theme.colors.scene
+            }
+            Office {
+                id: officeScene
+                objectName: "office"
+                x: Math.round((officeBand.width - scaledWidth) / 2)
+                styleId: popup.officeStyle
+                zoom: popup.zoom
+                cornerColor: officeBand.narrower ? Theme.colors.scene : Theme.colors.card
+                placeClosed: popup.placeClosed
+                sessions: popup.backend ? popup.backend.sessions : []
+                popupOpen: popup.popupOpen
+                quiet: popup.backend ? popup.backend.quiet : false
+                selectedId: popup.selectedId
+                onGoRequested: (sid) => {
+                    popup.selectedId = sid;
+                    popup.backend.go(sid);
+                }
             }
         }
 
@@ -358,6 +384,7 @@ Item {
             model: popup.backend ? popup.backend.endedModel : null
             failed: popup.backend ? popup.backend.historyFailed : false
             expanded: popup.recentOpen
+            maxRows: popup.compact ? 2 : Theme.sizes.recentRows
             onToggled: popup.recentOpen = !popup.recentOpen
         }
 
@@ -446,10 +473,10 @@ Item {
         current: popup.officeStyle
         anchorItem: styleButton
         onPicked: (id) => {
-            popup.styleMenuOpen = false;
+            popup.closeStyleMenu();
             popup.officeStyleChosen(id);
         }
-        onCloseRequested: popup.styleMenuOpen = false
+        onCloseRequested: popup.closeStyleMenu()
     }
 
     // the New session menu, over everything else

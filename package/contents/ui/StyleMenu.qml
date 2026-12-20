@@ -60,7 +60,7 @@ Item {
     Rectangle {
         id: card
         objectName: "styleMenuCard"
-        width: 400
+        width: Theme.sizes.styleMenu
         height: list.implicitHeight + 2 * Theme.gaps.medium
         radius: Theme.radii.panel
         color: Theme.colors.control

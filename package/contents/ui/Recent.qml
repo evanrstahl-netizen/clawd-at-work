@@ -20,7 +20,8 @@ ColumnLayout {
     property var model: null
     property bool expanded: false
     property bool failed: false          // the last history poll failed and there is nothing known to show
-    readonly property int maxRows: Theme.sizes.recentRows
+    // how many rows show before the list scrolls: the theme's, or fewer when the popup is compact (the popup sets it)
+    property int maxRows: Theme.sizes.recentRows
     readonly property int count: model ? model.count : 0
     readonly property bool openable: count > 0
     readonly property bool listShown: expanded && openable
