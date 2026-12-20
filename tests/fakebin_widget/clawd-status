@@ -1,7 +1,9 @@
 #!/bin/bash
 # Stand-in for bin/clawd-status in the widget's QML tests (tests/test_widget_qml.py). Appends one line with its
 # arguments to $FAKE_WIDGET_DIR/calls.log and prints a canned answer:
-#   sessions   $FAKE_WIDGET_DIR/sessions.json, else an empty session list (sessions.hang: never answers)
+#   sessions   $FAKE_WIDGET_DIR/sessions.json, else an empty session list (sessions.hang: never answers). A session in it may carry
+#              `agents` (the subagents' list of the real script: id, type, activity, detail, waiting, since), or only a `subagents` count
+#              (an older script): tests/qml/tst_office.qml writes both
 #   services   $FAKE_WIDGET_DIR/services.json (exit 1 and no output when the file is missing; services.hang: never answers)
 #   history    $FAKE_WIDGET_DIR/history.json (exit 1 and no output when the file is missing; history.hang makes it never answer and
 #              history.delay, a number of seconds, makes it answer that late), with every {{now}}, {{now-90}} or
