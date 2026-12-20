@@ -5,10 +5,13 @@ whose process died without a SessionEnd.
 Every run uses temp state, config and home folders; the history files are written by the tests, in the format the hook
 writes (see tests/test_hook_history.py).
 """
+import fcntl
 import json
 import os
 import stat
 import subprocess
+import threading
+import time
 import unittest
 
 from tests.test_status import SID, StatusCase, T0, sid
@@ -335,6 +338,31 @@ class Ended(HistoryCase):
         entry = self.doc("history")["ended"][0]
         self.assertEqual((entry["started_at"], entry["ended_at"], entry["duration_s"]), (T0 - 500, T0 - 100, 400))
 
+    def test_two_ends_in_a_row_are_one_end(self):
+        # what a race between the hook's own end and the one `sessions` writes for a dead process leaves behind: the session
+        # must not vanish (it once did: the newest life was taken to start after the last end and to be empty, and the file was deleted)
+        self.write_history([line(T0 - 900, "ready"), line(T0 - 800, "working", "Thinking"), line(T0 - 700, "done", "Finished · 1 m 40 s"),
+                            line(T0 - 600, "ended", "Session ended"), line(T0 - 599, "ended", "Session closed without ending", lost=True)])
+        doc = self.doc("history")
+        self.assertTrue(self.history_path().exists())
+        self.assertEqual(self.ended_ids(doc), [SID])
+        entry = doc["ended"][0]
+        self.assertEqual((entry["final_state"], entry["ended_at"], entry["started_at"], entry["lost"]), ("done", T0 - 600, T0 - 900, False))
+        self.assertEqual(self.doc("history"), doc)    # and the next look is the same
+
+    def test_three_ends_and_an_end_after_a_resume_are_read_as_they_should(self):
+        self.write_history([line(T0 - 900, "working"), line(T0 - 800, "ended"), line(T0 - 799, "ended"), line(T0 - 798, "ended"),
+                            line(T0 - 500, "ready"), line(T0 - 400, "working"), line(T0 - 300, "ended"), line(T0 - 299, "ended")])
+        entry = self.doc("history")["ended"][0]
+        self.assertEqual((entry["started_at"], entry["ended_at"], entry["final_state"]), (T0 - 500, T0 - 300, "working"))
+
+    def test_two_ends_in_a_row_with_a_session_that_started_again_after_them_show_the_new_life(self):
+        self.write_session(SID, state="working")
+        self.write_history([line(T0 - 900, "working"), line(T0 - 800, "ended"), line(T0 - 799, "ended"), line(T0 - 100, "ready"),
+                            line(T0 - 50, "working", "Thinking")])
+        entry = self.live_entry(self.doc("history"))
+        self.assertEqual([s["state"] for s in entry["segments"]], ["ready", "working"])
+
     def test_a_file_with_only_an_end_has_nothing_to_show(self):
         self.write_history([line(T0 - 100, "ended", "Session ended")])
         self.assertEqual(self.doc("history"), EMPTY_DOC)
@@ -470,7 +498,6 @@ class Trimming(HistoryCase):
 
     def test_a_history_file_that_is_being_written_is_trimmed_under_the_sessions_lock(self):
         # the hook holds <sid>'s lock while it appends: with the lock held elsewhere the trim waits, then gives up
-        import fcntl
         self.write_session(SID, state="waiting")
         self.write_history(self.numbered(40))
         with open(self.sessions / f".{SID}.lock", "w") as held:
@@ -487,6 +514,43 @@ class Trimming(HistoryCase):
         path = self.bare_path(["jq", "tail", "mv", "rm", "flock"])
         self.doc("history", path=path, CLAWD_HISTORY_MAX_LINES="10")
         self.assertEqual(len(self.lines_of()), 10)
+
+
+class FutureLines(HistoryCase):
+    """A clock that was set back, or a line that is simply wrong, puts a time after `now` in a file. It must not pin the file
+    (or the lines after it) to that time for ever."""
+
+    def test_a_closed_file_with_a_future_end_ages_out_when_the_time_comes(self):
+        self.write_history([line(T0 - 100, "working"), line(T0 + 1000, "ended", "Session ended")])
+        doc = self.doc("history")
+        self.assertEqual([(e["session_id"], e["ended_at"]) for e in doc["ended"]], [(SID, T0)])   # it ended no later than now
+        self.assertTrue(self.history_path().exists())
+        later = T0 + 1000 + DAY + 1
+        self.assertEqual(self.doc("history", now=later), {**EMPTY_DOC, "now": later, "since": later - DAY})
+        self.assertFalse(self.history_path().exists())
+
+    def test_a_closed_file_with_a_far_future_end_is_not_older_than_now_either(self):
+        self.write_history([line(T0 - 100, "working"), line(T0 + 99 * DAY, "ended", "Session ended")])
+        self.assertEqual(self.ended_ids(self.doc("history")), [SID])
+        self.assertEqual(self.ended_ids(self.doc("history", now=T0 + DAY + 5)), [SID])    # clamped to each look's own now
+
+    def test_a_future_line_does_not_pin_the_lines_after_it_to_its_time(self):
+        self.write_session(SID, state="done")
+        self.write_history([line(T0 - 300, "working"), line(T0 + 5000, "waiting", "Wants to run Bash: ls"), line(T0 - 100, "done", "Finished")])
+        entry = self.live_entry(self.doc("history"))
+        for seg in entry["segments"]:
+            self.assertLessEqual(seg["from"], T0, seg)
+            self.assertTrue(seg["to"] is None or seg["to"] <= T0, seg)
+        self.assertEqual(sum(entry["totals"].values()), 300)     # nothing is counted that has not happened yet
+        # when the clock has caught up, the times are the file's own
+        later = self.live_entry(self.doc("history", now=T0 + 6000))
+        self.assertEqual([(s["state"], s["from"]) for s in later["segments"]][:2], [("working", T0 - 300), ("waiting", T0 + 5000)])
+
+    def test_a_future_line_cannot_make_a_live_session_start_in_the_future(self):
+        self.write_session(SID, state="working")
+        self.write_history([line(T0 + 700, "working", "Thinking")])
+        entry = self.live_entry(self.doc("history"))
+        self.assertEqual((entry["started_at"], entry["totals"]), (T0, totals()))
 
 
 class Malformed(HistoryCase):
@@ -541,18 +605,152 @@ class Malformed(HistoryCase):
         self.assertEqual(entry["totals"], totals())
 
 
-class TurnedOff(HistoryCase):
-    def test_no_history_is_reported_and_nothing_is_read_or_changed(self):
-        (self.state / "no-history").write_text("")
-        self.write_session(SID, state="working")
-        self.write_history([line(T0 - 90, "working")] * 700 + [line(T0 - 10, "working")])
-        before = self.history_path().read_bytes()
+class EmptyFiles(HistoryCase):
+    def test_an_empty_file_that_no_session_owns_is_deleted(self):
+        self.write_history([], sid(1), raw="")
+        self.write_history([], sid(2), raw="")
+        self.write_session(sid(2), state="working")           # this one's session may be about to write its first line
+        self.write_history([line(T0 - 50, "working")], sid(3))
+        self.write_session(sid(3), state="working")
         doc = self.doc("history")
-        self.assertEqual(doc, {**EMPTY_DOC, "enabled": False})
-        self.assertEqual(self.history_path().read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.history.iterdir()), [f"{sid(2)}.jsonl", f"{sid(3)}.jsonl"])
+        self.assertEqual([e["session_id"] for e in doc["live"]], [sid(3)])
+
+    def test_one_session_id_is_read_only_and_leaves_an_empty_file_alone(self):
+        self.write_history([], sid(1), raw="")
+        self.assertEqual(self.doc("history", sid(1)), EMPTY_DOC)
+        self.assertTrue(self.history_path(sid(1)).exists())
+
+    def test_an_empty_file_is_deleted_with_only_jq_and_rm_and_when_it_is_the_only_file(self):
+        self.write_history([], sid(1), raw="")
+        self.assertEqual(self.doc("history", path=self.bare_path(["jq", "rm"])), EMPTY_DOC)
+        self.assertFalse(self.history_path(sid(1)).exists())
+
+
+class StaleTemporaries(HistoryCase):
+    """An interrupted trim leaves `.<session id>.<pid>.tmp` behind."""
+
+    def temp(self, name, age):
+        self.history.mkdir(exist_ok=True)
+        path = self.history / name
+        path.write_text(json.dumps(line(T0 - 5, "working")) + "\n")
+        os.utime(path, (T0 - age, T0 - age))
+        return path
+
+    def test_old_ones_go_young_ones_stay(self):
+        old = self.temp(f".{sid(1)}.12345.tmp", 61)
+        young = self.temp(f".{sid(2)}.12345.tmp", 59)
+        border = self.temp(f".{sid(3)}.777.tmp", 60)          # "older than a minute" means more than 60
+        self.assertEqual(self.doc("history"), EMPTY_DOC)
+        self.assertFalse(old.exists())
+        self.assertTrue(young.exists())
+        self.assertTrue(border.exists())
+
+    def test_only_names_of_the_trims_shape_are_candidates(self):
+        keep = [
+            self.temp(f"{sid(1)}.12345.tmp", 5000),            # no leading dot
+            self.temp(".a b.12345.tmp", 5000),                 # not a session id
+            self.temp(f".{sid(2)}.pid.tmp", 5000),             # not a pid
+            self.temp(f".{sid(3)}.tmp", 5000),                 # no pid
+            self.temp(f".{sid(4)}.12345.tmp.bak", 5000),
+            self.temp(f".{sid(5)}.12345.jsonl", 5000),
+            self.temp(".hidden", 5000),
+        ]
+        (self.history / f".{sid(6)}.222.tmp").mkdir()          # a folder
+        (self.history / f".{sid(7)}.333.tmp").symlink_to(keep[0])   # a link
+        os.utime(self.history / f".{sid(6)}.222.tmp", (T0 - 5000, T0 - 5000))
+        self.doc("history")
+        self.assertTrue(all(p.exists() for p in keep))
+        self.assertTrue((self.history / f".{sid(6)}.222.tmp").is_dir())
+        self.assertTrue((self.history / f".{sid(7)}.333.tmp").is_symlink())
+
+    def test_one_session_id_looks_only(self):
+        old = self.temp(f".{sid(1)}.12345.tmp", 5000)
+        self.write_session(sid(2), state="working")
+        self.write_history([line(T0 - 5, "working")], sid(2))
+        self.doc("history", sid(2))
+        self.assertTrue(old.exists())
+
+    def test_they_need_only_jq_rm_and_stat(self):
+        old = self.temp(f".{sid(1)}.12345.tmp", 500)
+        self.assertEqual(self.doc("history", path=self.bare_path(["jq", "rm", "stat"])), EMPTY_DOC)
+        self.assertFalse(old.exists())
+
+    def test_an_interrupted_trim_is_cleaned_up_after_the_trim_that_follows_it(self):
+        self.write_session(SID, state="waiting")
+        self.write_history([line(T0 - 500 + i, ("working", "waiting")[i % 2]) for i in range(40)])
+        stale = self.temp(f".{SID}.99999.tmp", 3000)
+        self.doc("history", CLAWD_HISTORY_MAX_LINES="10")
+        self.assertEqual(len(self.lines_of()), 10)
+        self.assertFalse(stale.exists())
+        self.assertEqual(sorted(p.name for p in self.history.iterdir()), [f"{SID}.jsonl"])
+
+
+class TurnedOff(HistoryCase):
+    """no-history stops the recording and hides the history; it must not make what was recorded permanent."""
+
+    def off(self):
+        (self.state / "no-history").write_text("")
+
+    def test_no_history_is_reported_with_nothing_in_it(self):
+        self.off()
+        self.write_session(SID, state="working")
+        self.write_history([line(T0 - 90, "working"), line(T0 - 10, "waiting")])
+        before = self.history_path().read_bytes()
+        self.assertEqual(self.doc("history"), {**EMPTY_DOC, "enabled": False})
+        self.assertEqual(self.history_path().read_bytes(), before)       # nothing is written to it
+
+    def test_expired_files_are_still_deleted_and_young_ones_stay(self):
+        self.off()
+        self.write_history([line(T0 - DAY - 900, "working"), line(T0 - DAY - 800, "ended")], sid(1))      # ended too long ago
+        self.write_history([line(T0 - 900, "working"), line(T0 - 800, "ended")], sid(2))                  # ended recently
+        self.write_history([line(T0 - DAY - 900, "working")], sid(3))                                      # no session, no end, old
+        self.write_history([], sid(4), raw="")                                                              # empty
+        self.write_history(["garbage"], sid(5))                                                             # nothing readable
+        self.write_session(sid(6), state="done")
+        self.write_history([line(T0 - 9 * DAY, "working"), line(T0 - 8 * DAY, "done")], sid(6))           # a live session's, however old
+        stale = self.history / f".{sid(2)}.4242.tmp"
+        stale.write_text("")
+        os.utime(stale, (T0 - 500, T0 - 500))
+        self.assertEqual(self.doc("history"), {**EMPTY_DOC, "enabled": False})
+        self.assertEqual(sorted(p.name for p in self.history.iterdir()), sorted([f"{sid(2)}.jsonl", f"{sid(6)}.jsonl"]))
+
+    def test_nothing_is_added_while_it_is_off(self):
+        self.off()
+        self.write_history([line(T0 - 90, "working")], sid(1))            # no session, no end, young: on it would be ended now
+        self.write_session(sid(2), pid=self.exited_pid(), pid_start="1")
+        self.write_history([line(T0 - 90, "working")], sid(2))
+        self.doc("history")
+        self.doc("sessions")
+        self.assertEqual([l["state"] for l in self.lines_of(sid(1))], ["working"])
+        self.assertEqual([l["state"] for l in self.lines_of(sid(2))], ["working"])
+
+    def test_an_over_long_file_is_still_cut(self):
+        self.off()
+        self.write_session(SID, state="waiting")
+        lines = [line(T0 - 5000 + i, ("working", "waiting")[i % 2], f"step {i}") for i in range(40)]
+        self.write_history(lines)
+        self.doc("history", CLAWD_HISTORY_MAX_LINES="12")
+        self.assertEqual(self.lines_of(), lines[-12:])
+
+    def test_one_session_id_changes_nothing_even_when_it_is_off(self):
+        self.off()
+        self.write_history([line(T0 - DAY - 900, "working"), line(T0 - DAY - 800, "ended")])
+        self.assertEqual(self.doc("history", SID), {**EMPTY_DOC, "enabled": False})
+        self.assertTrue(self.history_path().exists())
+
+    def test_the_clean_up_needs_only_jq_rm_and_stat(self):
+        self.off()
+        self.write_history([line(T0 - DAY - 900, "working"), line(T0 - DAY - 800, "ended")])
+        self.doc("history", path=self.bare_path(["jq", "rm", "stat"]))
+        self.assertFalse(self.history_path().exists())
+
+    def test_with_no_files_it_starts_nothing(self):
+        self.off()
+        self.assertEqual(self.doc("history", path=self.bare_path([])), {**EMPTY_DOC, "enabled": False})
 
     def test_it_comes_back_when_the_file_goes(self):
-        (self.state / "no-history").write_text("")
+        self.off()
         self.write_session(SID, state="working")
         self.write_history([line(T0 - 10, "working")])
         self.assertIs(self.doc("history")["enabled"], False)
@@ -660,6 +858,62 @@ class DiedWithoutAnEnd(HistoryCase):
         self.history_path(sid(1)).chmod(0o600)
         self.doc("sessions")
         self.assertEqual(stat.S_IMODE(self.history_path(sid(1)).stat().st_mode), 0o600)
+
+
+class TheEndIsWrittenOnce(HistoryCase):
+    """The hook's SessionEnd and the end that `sessions` (or a full `history`) writes can meet: whoever gets the session's lock
+    second must look again before it appends."""
+
+    def hold_the_lock_while(self, run, between):
+        """Holds <sid>'s lock, starts `run()` (a Popen), calls `between()` once it has had time to reach the lock, lets go and
+        waits for it."""
+        (self.sessions).mkdir(exist_ok=True)
+        lock = self.sessions / f".{SID}.lock"
+        with open(lock, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            proc = run()
+            time.sleep(0.6)       # the script has read the file, found no end, and waits for the lock
+            between()
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual((proc.returncode, err), (0, b""))
+        return out
+
+    def popen(self, *args):
+        return subprocess.Popen([str(self.status_path()), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env(T0))
+
+    def status_path(self):
+        from tests.test_status import STATUS
+        return STATUS
+
+    def append_end(self):
+        with open(self.history_path(), "a") as f:
+            f.write(json.dumps(line(T0 - 1, "ended", "Session ended")) + "\n")
+
+    def test_sessions_looks_again_after_it_gets_the_lock(self):
+        self.write_session(SID, pid=self.exited_pid(), pid_start="1", state="working")
+        self.write_history([line(T0 - 200, "working", "Thinking")])
+        self.hold_the_lock_while(lambda: self.popen("sessions"), self.append_end)
+        self.assertEqual([l["state"] for l in self.lines_of()], ["working", "ended"])    # the hook's end only: not a second one
+        self.assertEqual(self.lines_of()[-1]["detail"], "Session ended")
+
+    def test_sessions_still_writes_its_end_when_nobody_else_did(self):
+        self.write_session(SID, pid=self.exited_pid(), pid_start="1", state="working")
+        self.write_history([line(T0 - 200, "working", "Thinking")])
+        self.hold_the_lock_while(lambda: self.popen("sessions"), lambda: None)
+        self.assertEqual([l["state"] for l in self.lines_of()], ["working", "ended"])
+        self.assertIs(self.lines_of()[-1]["lost"], True)
+
+    def test_a_full_look_looks_again_after_it_gets_the_lock(self):
+        # no session file, but the lock file the hook left behind
+        self.write_history([line(T0 - 200, "working", "Thinking")])
+        out = self.hold_the_lock_while(lambda: self.popen("history"), self.append_end)
+        self.assertEqual([l["state"] for l in self.lines_of()], ["working", "ended"])
+        self.assertEqual(self.ended_ids(json.loads(out)), [SID])      # and it is told as ended
+
+    def test_a_full_look_still_ends_a_file_nobody_ended(self):
+        self.write_history([line(T0 - 200, "working", "Thinking")])
+        self.hold_the_lock_while(lambda: self.popen("history"), lambda: None)
+        self.assertEqual([l["state"] for l in self.lines_of()], ["working", "ended"])
 
 
 class WithTheHook(HistoryCase):

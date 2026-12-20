@@ -24,7 +24,7 @@ EXAMPLE = json.loads((ROOT / "config" / "services.example.json").read_text())
 SID = "11111111-2222-4333-8444-555555555555"
 T0 = 1_000_000
 
-EMPTY = {"sessions": [], "quiet": False, "most_urgent": None, "waiting": 0}
+EMPTY = {"sessions": [], "quiet": False, "history": True, "most_urgent": None, "waiting": 0}
 SESSION_KEYS = {
     "session_id", "cwd", "project", "state", "activity", "detail", "since", "turn_started",
     "subagents", "pid", "pid_start", "host", "konsole", "account",
@@ -137,7 +137,7 @@ class SessionDocument(StatusCase):
         self.assertEqual(self.doc("sessions"), EMPTY)  # no sessions folder yet
         self.sessions.mkdir()
         self.assertEqual(self.doc("sessions"), EMPTY)
-        self.assertEqual(list(self.doc("sessions")), ["sessions", "quiet", "most_urgent", "waiting"])
+        self.assertEqual(list(self.doc("sessions")), ["sessions", "quiet", "history", "most_urgent", "waiting"])
 
     def test_a_session_keeps_the_file_and_gains_the_derived_keys(self):
         written = self.write_session(
@@ -242,6 +242,18 @@ class SessionDocument(StatusCase):
         self.assertIs(self.doc("sessions")["quiet"], True)
         (self.state / "quiet").unlink()
         self.assertIs(self.doc("sessions")["quiet"], False)
+
+    def test_history_follows_the_no_history_file(self):
+        # whether the history is on is told here too, so the widget knows before it ever asks for a history (it keeps room for
+        # the timeline and the Recently finished line only when it is on)
+        self.assertIs(self.doc("sessions")["history"], True)
+        (self.state / "no-history").write_text("")
+        self.assertIs(self.doc("sessions")["history"], False)
+        self.write_session()
+        self.assertIs(self.doc("sessions")["history"], False)
+        self.assertIs(self.doc("sessions", path=self.bare_path(["jq"]))["history"], False)   # a builtin test, nothing started
+        (self.state / "no-history").unlink()
+        self.assertIs(self.doc("sessions")["history"], True)
 
     def test_age_is_never_negative(self):
         self.write_session(since=T0 + 50)
