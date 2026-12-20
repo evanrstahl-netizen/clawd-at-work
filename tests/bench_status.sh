@@ -14,7 +14,17 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 bg=()
 many=
-trap 'kill "${bg[@]}" ${many:-} $(cat "/proc/${many:-0}/task/${many:-0}/children" 2> /dev/null) 2> /dev/null || :; rm -rf "$tmp"' EXIT
+# stop what the set-ups started: the shells under $many with their `sleep`s, the sleeps in $bg, the shell that waits
+cleanup() {
+    local shell kid
+    for shell in $(cat "/proc/${many:-0}/task/${many:-0}/children" 2> /dev/null); do
+        for kid in $(cat "/proc/$shell/task/$shell/children" 2> /dev/null); do kill "$kid" 2> /dev/null || :; done
+        kill "$shell" 2> /dev/null || :
+    done
+    kill ${many:-} "${bg[@]}" 2> /dev/null || :
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 export CLAWD_STATE_DIR=$tmp/state CLAWD_CONFIG_DIR=$tmp/config HOME=$tmp/home
 mkdir -p "$HOME" "$CLAWD_STATE_DIR/sessions"
 
