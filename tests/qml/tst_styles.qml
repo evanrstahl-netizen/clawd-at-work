@@ -325,6 +325,7 @@ Item {
                 compare(list.height, 3 * Theme.sizes.row + 2 * Theme.gaps.small, id);
                 verify(list.contentHeight > list.height, id + ": the list scrolls");
                 const closed = popup.implicitHeight;
+                compare(popup.level.height, closed, id + ": compact.mjs's height is the real popup's");
                 // with a row open the popup still fits: the list takes what room is left (and scrolls)
                 popup.selectedId = "m1";
                 wait(50);

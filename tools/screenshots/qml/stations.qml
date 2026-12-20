@@ -9,12 +9,13 @@ import "scenario.js" as Scn
 Window {
     id: win
     visible: true
-    width: 820
-    height: 400
+    width: office.width
+    height: office.height
     color: "#202326"
 
     Office {
         id: office
+        styleId: Cfg.style
         sessions: Scn.stations
         popupOpen: false
         skyNow: OfficeLogic.sky(new Date(2026, 11, 19, 12, 30))

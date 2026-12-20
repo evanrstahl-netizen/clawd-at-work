@@ -1,5 +1,5 @@
 // The whole popup on the real Backend.qml and Popup.qml, fed by the fake scripts in ../fakebin: popup.png, then the New
-// session menu open (new-session), then the confirmation bar up (confirm).
+// session menu open (new-session), then the confirmation bar up (confirm), then the Office style menu open (styles).
 import QtQuick
 import QtQuick.Window
 import "../pkg/contents/code/office.mjs" as OfficeLogic
@@ -30,6 +30,7 @@ Window {
             backend: be
             popupOpen: true
             pinned: false
+            officeStyle: Cfg.style
         }
     }
 
@@ -70,6 +71,16 @@ Window {
                 cap.report("services", services, popup);
                 if (be.confirm === null) console.warn("capture: no question is open");
                 cap.saveMatted(backdrop, "confirm-raw", done);
+            } },
+            { ms: 100, run: function (done) {
+                be.cancelConfirm();
+                popup.styleMenuOpen = true;
+                done();
+            } },
+            { ms: 800, run: function (done) {
+                const card = cap.find(popup, function (it) { return it.objectName === "styleMenuCard"; });
+                cap.report("stylemenu", card, popup);
+                cap.saveMatted(backdrop, "styles-raw", done);
             } }
         ]
         Component.onCompleted: start()

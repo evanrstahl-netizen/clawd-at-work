@@ -67,7 +67,7 @@ function classicZones(dy) {
 const classic = {
   id: 'classic',
   name: 'Classic',
-  summary: 'The original room: one floor, the stations along the wall',
+  summary: 'The original room, one floor',
   width: 820,
   height: 400,
   room: 'office.svg',
@@ -96,7 +96,7 @@ const classic = {
 const wide = {
   id: 'wide',
   name: 'Wide',
-  summary: 'The original room and a bullpen wing beside it, on one floor',
+  summary: 'The original room and a bullpen wing beside it',
   width: 1280,
   height: 400,
   room: 'office-wide.svg',
@@ -132,7 +132,7 @@ const wide = {
 const floors = {
   id: 'floors',
   name: 'Two floors',
-  summary: 'Leads on the ground floor, their subagents in a loft above it',
+  summary: 'Leads on the ground floor, subagents in a loft above',
   width: 872,
   height: 640,
   room: 'office-floors.svg',
@@ -177,7 +177,7 @@ const R2 = 308;
 const open = {
   id: 'open',
   name: 'Open plan',
-  summary: 'One deep room, the stations as zones that a lead and its subagents share',
+  summary: 'One deep room with a zone for each station',
   width: 1040,
   height: 560,
   room: 'office-open.svg',

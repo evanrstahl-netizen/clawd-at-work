@@ -1,4 +1,4 @@
-"""furniture: generators for the mock offices, in the shipped room's drawing conventions (docs/INTERNALS.md, "The office drawing").
+"""furniture: generators for the office rooms, in the shipped room's drawing conventions (docs/INTERNALS.md, "The office drawing").
 
 All coordinates are grid units (1 unit = 4 px) and everything is a whole-cell rect, apart from the room's own planes (floor lines,
 side walls, lamp cones). Light comes from the upper left: tops are the lightest tone, faces towards the light a little darker,
@@ -17,7 +17,7 @@ BOOKS = ["#7a5da8", "#4f7a4a", "#c9a24a", "#3a6a8c", "#a85d5d", "#D97757", "#8a9
 # the room shell
 # ---------------------------------------------------------------------------------------------------------------------
 
-# Floor bands, from the back wall to the viewer: (height, fill). The shipped room has the first four (54 units); the deeper mocks add two
+# Floor bands, from the back wall to the viewer: (height, fill). The shipped room has the first four (54 units); the deeper rooms add two
 # lighter ones. The dither row on the last row of a band uses the next band's colour, as the shipped room does.
 BAND_TABLE = [(6, "#20242a"), (10, "#252a30"), (14, "#2a3037"), (24, "#30363e"), (18, "#363d46"), (22, "#3b434d")]
 PATTERN_OF = {"#252a30": "ofd0", "#2a3037": "ofd1", "#30363e": "ofd2", "#363d46": "ofd3", "#3b434d": "ofd4"}
@@ -223,32 +223,6 @@ def board(s, x, y, w, h):
     s.rect(x + 1, y + h, w - 2, 1, "#c8ced4")
 
 
-def crt(s, x, yb, w=12, h=10, tower=True, tower_h=8):
-    """A terminal: a CRT (green text) on a small tower, like the shipped one at about 60 %."""
-    s.rect(x - 1, yb - 2, w + 5, 2, SHADOW, 0.5)
-    tw = w - 3
-    if tower:
-        ty = yb - 2 - tower_h
-        s.rect(x + 1, ty, tw, tower_h, "#3b424b")
-        s.rect(x + 1, ty - 1, tw, 1, "#59626d")
-        s.rect(x + 1, ty, 1, tower_h, "#4a5058")
-        s.rect(x + tw, ty, 1, tower_h, "#2f353c")
-        s.rect(x + 2, ty + 3, 1, 1, "#27ae60")
-        s.rect(x + 4, ty + 3, 1, 1, "#f67400")
-        s.rect(x + 2, ty + 5, tw - 3, 1, "#2a2f36")
-        my = ty - 1 - h
-    else:
-        my = yb - 2 - h
-    s.rect(x, my, w, h, "#8a939d")
-    s.rect(x, my, w, 1, "#c8ced4")
-    s.rect(x + 1, my + 1, w - 2, h - 3, "#06140c")
-    s.rect(x + 2, my + 2, 2, 1, "#27ae60")
-    s.rect(x + 5, my + 2, w - 8, 1, "#27ae60")
-    s.rect(x + 2, my + 4, w - 6, 1, "#27ae60")
-    s.rect(x + 2, my + 6, 3, 1, "#27ae60")
-    s.rect(x + 6, my + 6, 2, 1, "#7dff9a")
-
-
 def console(s, x, yb, w, n, mon_w=9, mon_h=7):
     """A terminal console: a low dark cabinet with `n` small CRT screens on it (a terminal bank), like a server desk."""
     s.rect(x - 1, yb - 2, w + 4, 2, SHADOW, 0.5)
@@ -316,17 +290,6 @@ def rug(s, yt, xl_t, xr_t, yb, xl_b, xr_b, base="#3b3350", outer="#5a4d72", inne
     s.rect(l + 1, yb + 2, r - l + 2, 1, SHADOW, 0.3)
 
 
-def mirror(els, axis_x):
-    """The elements flipped left-right about x = axis_x (a right-wall copy of a left-wall piece)."""
-    out = []
-    for e in els:
-        if e.kind == "rect":
-            out.append(El("rect", e.fill, e.op, 2 * axis_x - (e.x + e.w), e.y, e.w, e.h))
-        else:
-            out.append(El("polygon", e.fill, e.op, pts=[(2 * axis_x - px, py) for px, py in e.pts]))
-    return out
-
-
 def window_ribbon(s, x, y, w, h):
     """A wide low window in the shipped window's frame tones: frame, a dark opening (the widget paints the sky into it, with the
     mullions: office.mjs's ribbonRects()), sill and contact shadow. The frame is x..x+w, y..y+h; the opening is one cell inside
@@ -337,11 +300,3 @@ def window_ribbon(s, x, y, w, h):
     s.rect(x - 1, y + h, w + 2, 1, "#c8ced4")
     s.rect(x - 1, y + h + 1, w + 2, 1, "#6b7480")
     s.rect(x, y + h + 2, w + 3, 1, SHADOW, 0.4)
-
-
-def mat(s, x, y, w, h, fill="#3a2f26", edge="#5a4a3c"):
-    """A flat doormat-like pad on the floor with a lit edge and a contact shadow (zone floor marker)."""
-    s.rect(x, y, w, h, fill)
-    s.rect(x, y, w, 1, edge)
-    s.rect(x, y + h - 1, w, 1, "#2a2019")
-    s.rect(x + 1, y + h, w, 1, SHADOW, 0.35)

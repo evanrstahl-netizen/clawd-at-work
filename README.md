@@ -4,9 +4,9 @@ Clawd panel is a KDE Plasma 6 panel widget for Claude Code. Every session you ha
 in an office, so you can see which session is working, which one needs you and which one has finished, and go to it with
 one click.
 
-![The popup with six sessions: the office with a Clawd at the door, in the meeting room, at the desks, at the bookshelf, at the coffee machine and on the couch, then the session list with one row opened, then the Services section](docs/images/popup.png)
+![The popup in the Open plan office: six sessions and their subagents, at the door, in the meeting room, at the whiteboard, the library, the desks, the coffee machine and the couch; then the session list with one row opened and its agents listed, then the Services section](docs/images/popup.png)
 
-![The office, animated: Clawds walk from one station to another as their sessions change state](docs/images/office.gif)
+![The office, animated: subagents walk from the meeting table to the library and the terminal as they get to work, and one that has finished leaves through the door](docs/images/office.gif)
 
 This is an unofficial fan project. It is not affiliated with, endorsed by or supported by Anthropic. Claude, Claude Code
 and the Clawd character belong to Anthropic. The code is under the MIT licence (see [LICENSE](LICENSE)).
@@ -15,8 +15,9 @@ and the Clawd character belong to Anthropic. The code is under the MIT licence (
 
 - **A panel icon:** one Clawd that shows the most urgent state of all your sessions, with a badge counting the sessions
   that wait for you.
-- **An office popup:** each session is a Clawd with a scarf in its account's colour. It walks to a place that fits what
-  the session is doing: whiteboard, bookshelf, desks, terminal, window, meeting room, door, coffee machine or couch.
+- **An office popup:** each session is a Clawd with a scarf in its account's colour, and each of its subagents is a smaller
+  Clawd of its own. They walk to a place that fits what they are doing: whiteboard, bookshelf, desks, terminal, window,
+  meeting room, door, coffee machine or couch. Pick one of four offices: Open plan, the original room, Wide or Two floors.
 - **A session list** under the office, with the state, a detail line and the age of each session. Open a row and press
   Go to session to jump to its terminal tab, or click the Clawd in the office. An opened row also shows the session's
   timeline: how long it worked, waited and sat finished.
@@ -27,8 +28,8 @@ and the Clawd character belong to Anthropic. The code is under the MIT licence (
   server, a docs preview, ...), with Open, Start and Stop buttons. Stop asks first when it could cost you work. With no
   services listed the section is not shown.
 - **A New session menu** that opens a Konsole profile for a new Claude Code session.
-- **A header** with the title and the New session menu, a Keep open switch for the popup and a Quiet switch for GPU runs,
-  and under them the summary of your sessions (`1 needs you · 3 working`) and a GPU line.
+- **A header** with the title, the New session menu, the Office style menu, a Keep open switch for the popup and a Quiet
+  switch for GPU runs, and under them the summary of your sessions (`1 needs you · 3 working`) and a GPU line.
 
 Claude Code tells the panel what it is doing through hooks. The panel does not read your transcripts and makes no network
 call at all. (Only a command you name in `services.json` as a busy or status command might make one.)
@@ -153,17 +154,17 @@ to bring an auto-hiding panel into view. That was not checked on a real panel (s
 
 ![The office with one Clawd at each of the eleven places](docs/images/stations.png)
 
-Each session is a Clawd. The scarf is its account's colour, and the tag under it is the project's folder name (cut to 12
-characters, and to the width of its Clawd). A Clawd stands where its session's state says:
+Each session is a Clawd. The scarf is its account's colour, and the tag under it is a chip (see "Subagents" below) and the
+project's folder name (cut to 12 characters, and to the width of its Clawd). A Clawd stands where its session's state says:
 
 | State of the session | Where its Clawd is |
 |---|---|
 | Thinking, between tools | At the whiteboard |
-| Reading or searching (Read, Grep, Glob) | At the bookshelf |
+| Reading or searching (Read, Grep, Glob) | At the bookshelf (the library) |
 | Writing or editing files | At the desks |
 | Running a command (Bash, and any tool not listed here) | At the terminal |
 | Searching or fetching on the web | At the window |
-| Running subagents | In the meeting room, with one small Clawd per subagent (3 at most) |
+| Briefing subagents that have just started | In the meeting room, until each of them has used its first tool |
 | Waiting for you: a permission or a question | At the door |
 | Ready: a new session | On the floor near the door |
 | Finished its turn | At the coffee machine, with a hop and a tick |
@@ -171,7 +172,8 @@ characters, and to the width of its Clawd). A Clawd stands where its session's s
 | Idle: finished 10 minutes ago or more | Asleep on the couch |
 
 When a session changes state its Clawd walks to the new place, which takes about a second and a half. Several Clawds at
-one place stand side by side, or in a second row. Hover over a Clawd to read its detail line, for example
+one place stand side by side, or in a second row, and never on top of each other: at least a third of each one, and of its
+tag, stays uncovered, so it can still be hovered and clicked. Hover over a Clawd to read its detail line, for example
 `Edit · index.md`, and click it to go to that session.
 
 The window shows the time of day on your computer: dawn from 05:30, day from 08:00, dusk from 17:00 and night from 20:00.
@@ -185,11 +187,86 @@ Clawd has seven poses:
 Nothing moves while the popup is closed or Quiet mode is on. A Clawd that changed place in the meantime is simply there
 when you open the popup.
 
+#### Subagents
+
+Every subagent is a Clawd of its own, smaller than the lead (2 or 3 pixels to a sprite cell, the lead's 3 or 4), in its
+lead's scarf colour. It goes to the place of what it is doing, like a lead does: thinking, the whiteboard; reading, the
+library; writing, the desks; a command, the terminal; the web, the window. One that has just started and has not used a
+tool yet is being briefed and sits at the meeting-room table, and its lead stands in the meeting room, briefing, until the
+last of its subagents has left it; then the lead goes back to the place of its own work. A subagent that asks for a permission
+goes to the door and waves, next to its lead's tag. A subagent that finishes walks to the door and goes. (With the popup
+closed or Quiet mode on it just goes.) The finished and idle places, the coffee machine and the couch, are for leads only.
+
+Which Clawd belongs to which session is told by three cues. The scarf is the account. A **chip** in the name tag and a
+**ring** on the floor under the feet are the session: the widget gives each session the first free letter (A, B, C ...) when
+it first sees it, keeps it for as long as the session lives and gives it back when it ends, and a letter has one of six
+accent colours (pink, mint, violet, lime, cyan, white; the seventh session gets G in the first colour again). A lead's tag is
+its chip and its project's name. A subagent's tag is its chip and a short tag, `a1`, `a2` ... numbered in the order its session
+started them, while the office holds up to 14 Clawds. Beyond that the tag is the chip alone, to keep the tags apart; hover
+over the Clawd for the rest: `docs-site · a2 · explore — Read · README.md` (the project, the number, the type of agent and
+what it does). Click a subagent to go to its session and open that row. The session list shows the same chip and a count
+(`3 agents`) on each row, and an opened row lists its agents, one line each under the timeline: the tag in the session's
+accent, the type, what it does, and `needs you` when it asks.
+
+An office holds up to 40 Clawds. Leads come first, then the subagents that wait for you, then the rest; what does not fit
+is counted in a `+N` badge near the door, and the session list always shows every session.
+
+If your `clawd-status` does not report the agents of a session (an older script), a session's `subagents` count gives that
+many subagents at the meeting table, tagged `a1`, `a2` ... so nothing is lost.
+
+#### Office styles
+
+The **Office style** button in the header opens a menu of four rooms, with the one in use marked. The choice is kept in the
+widget's configuration (`officeStyle`), takes effect at once and puts every Clawd where it belongs in the new room, without
+a walk. Use the keyboard too: Tab to the button, Space to open the menu, Up and Down, Enter, Escape.
+
+![The Office style menu open under its button in the popup](docs/images/style-picker.png)
+
+| Style | Size | What it is |
+|---|---|---|
+| **Open plan** (the default) | 1040 x 560 | One deep room, three depth rows. The stations are zones that leads and subagents share: the whiteboard, a library corner with two bookcases and a reading rug, a row of three terminals with a pad in front of each, the window, a desk island, and at the front the door lobby, the meeting room, the coffee corner and the couch. A subagent that reads stands in the same library as its lead. Room for about 30 subagents (at work stations) without crowding. |
+| **Classic** | 820 x 400 | The original room, as it was before the styles. Subagents stand in the free floor between the two rows and at the meeting table. The smallest and the most crowded. |
+| **Wide** | 1280 x 400 | The original room unchanged, a pillar, and a 460 px wing with a window, a library, a bank of terminals, two benches of laptops for the writers and a floor easel for thinking. About 20 subagents before it crowds. |
+| **Two floors** | 872 x 640 | The original room on the ground floor for the leads, the meeting room and the door; a low loft above it for the subagents (a window, three bookcases, a board, a bank of terminals, four benches of laptops), and a lift tower beside them. About 30 subagents before it crowds. |
+
+Each picture is the office with 4 sessions and 9 subagents (the normal load), and again with 6 sessions and 24 subagents
+(the stress load, where the subagents' tags are chips alone and the rows are as full as they get):
+
+| | Normal load | Stress load |
+|---|---|---|
+| Open plan | ![Open plan, 4 sessions and 9 subagents](docs/images/office-open.png) | ![Open plan, 6 sessions and 24 subagents](docs/images/office-open-stress.png) |
+| Classic | ![Classic, 4 sessions and 9 subagents](docs/images/office-classic.png) | ![Classic, 6 sessions and 24 subagents](docs/images/office-classic-stress.png) |
+| Wide | ![Wide, 4 sessions and 9 subagents](docs/images/office-wide.png) | ![Wide, 6 sessions and 24 subagents](docs/images/office-wide-stress.png) |
+| Two floors | ![Two floors, 4 sessions and 9 subagents](docs/images/office-floors.png) | ![Two floors, 6 sessions and 24 subagents](docs/images/office-floors-stress.png) |
+
+Subagents walk to their places as they start to work (the animated picture at the top shows it in the default room), and a finished one walks to the door and goes.
+
+#### Small screens: compact mode
+
+The popup is as wide as its office plus 16 px of margin on each side (852 px for Classic, 1312 for Wide), and tall. When it
+would not fit what your screen leaves (the screen less its panels), the popup goes compact, giving up as little as it can:
+
+1. the session list shows three rows before it scrolls (not six), and the Services section folds into one line, `Services
+   2 running · 1 stopped`, that opens when you click it and folds again when the popup closes;
+2. if that is still too tall (or too wide), the office is drawn at 0.75 of its size;
+3. and at 0.5 as a last resort. The picture is scaled as a whole, nearest-neighbour, so it stays pixel art; the label text is
+   scaled with it.
+
+It also keeps room for a session row you open (the list takes what the screen has left and scrolls). Measured with four
+sessions and three services, on a 1920 x 1080 screen with a 44 px panel: Open plan 1072 x 907, Classic 852 x 747 and Wide
+1312 x 747 stay at their size and only get the short list and the folded Services line, and Two floors, the tallest room,
+goes to 0.75 (686 x 827); their natural heights are 1138, 978, 978 and 1218. On a 1366 x 768 screen every room is drawn at 0.5
+(Open plan 552 x 627, Classic 442 x 547, Wide 672 x 547, Two floors 468 x 667), and in Open plan and Two floors an opened row
+scrolls in what room is left.
+
+![The default style on a 1920 x 1080 screen: a short list and a folded Services line](docs/images/compact.png)
+![Two floors on a 1920 x 1080 screen: the office at 0.75](docs/images/compact-floors.png)
+
 ### The session list and Go to session
 
-The list under the office has a row for each session: a dot in the state's colour, the project, the account label in its
-colour, the detail line, and the state with its age (`just now`, `42 s`, `5 m`, `2 h 5 m`, `3 d`). It shows six rows and
-scrolls when there are more. Sessions that need you come first, then errors, working, finished, ready and idle.
+The list under the office has a row for each session: a dot in the state's colour, the project with the session's chip, the
+account label in its colour, the detail line (and `3 agents` when the session has subagents), and the state with its age (`just now`, `42 s`, `5 m`, `2 h 5 m`, `3 d`). It shows six rows and
+scrolls when there are more (three in compact mode). Sessions that need you come first, then errors, working, finished, ready and idle.
 
 Click a row to open it. It then shows three buttons:
 
@@ -486,7 +563,14 @@ open writes its file again at its next event.
   one, the latest.
 - **A prompt you dismissed with Esc stays shown** until the next event, because dismissing it fires no event and an idle
   prompt does not end a waiting state.
-- **Agent teams are not shown** in the meeting room, only subagents. See [docs/INTERNALS.md](docs/INTERNALS.md).
+- **Agent teams are not shown** in the office, only subagents. See [docs/INTERNALS.md](docs/INTERNALS.md).
+- **The office draws at most 40 Clawds** (leads first, then subagents that wait for you, then the rest) and counts the others in
+  a `+N` badge. In a crowd the Clawds stand in rows that overlap; each keeps a third of itself uncovered, no more.
+- **A Clawd in Two floors crosses the ceiling in a straight line** when it changes floor: the lift is part of the picture, the
+  Clawds do not ride it.
+- **Compact mode was checked with screen sizes set by hand** (1920 x 1080 and 1366 x 768, each less a 44 px panel). The widget
+  asks Plasma for the screen's available area (`Plasmoid.availableScreenRect`, else the screen of the popup); that was not seen
+  on a real panel. See [docs/VERIFY.md](docs/VERIFY.md).
 - **Go to session may raise the wrong window** when several Konsole windows are open.
 - **The station labels in the office are placed by hand.** They fit with room to spare at Noto Sans and at DejaVu Sans (the
   tests measure both when they are installed); a font much wider than those could let a label run into the next one.
@@ -550,8 +634,8 @@ tests/bench_status.sh
 
 The Python tests need `jq`. They run on temporary folders and never touch your home folder. The scripts in `bin/` are
 tested with fake `systemctl`, `qdbus6`, `konsole`, `systemd-run` and the like in `tests/fakebin*`. `node --test`
-runs the pure logic of the widget (`tests/*.test.mjs`: sprites, office, formats, services, history, theme). The QML itself is run by
-`python3 -m unittest tests.test_widget_qml`, which is part of the first command: it copies the widget to a temporary
+runs the pure logic of the widget (`tests/*.test.mjs`: sprites, office, figures, styles, compact mode, formats, services, history, theme). The QML itself is run by
+`python3 -m unittest tests.test_widget_qml`, which is part of the first command (and `tests/test_office_art.py` checks the rooms' pictures): it copies the widget to a temporary
 folder, points it at the fake scripts in `tests/fakebin_widget`, and runs `tests/qml/tst_*.qml` under `qmltestrunner` on
 the offscreen platform. It is skipped when `qmltestrunner` or the plasma5support QML module is not installed. The two
 `bench_*.sh` scripts print median times (the hook's limit is 20 ms, with and without a history line).
@@ -568,7 +652,7 @@ python3 tools/make_screenshots.py
 It stages a copy of the widget with fake scripts that print canned JSON, renders it with Qt's `qml` on the offscreen
 platform (no desktop session needed) and saves what the widget draws with `Item.grabToImage`. ffmpeg and ImageMagick crop,
 enlarge (nearest neighbour only), label and assemble the results. It needs Qt 6's `qml` and the plasma5support QML module,
-`ffmpeg` and `magick`. Pass a scene name (`popup`, `history`, `header`, `office`, `stations`, `sky`, `panel`, `poses`) to make only
+`ffmpeg` and `magick`. Pass a scene name (`popup`, `styles`, `compact`, `history`, `header`, `office`, `stations`, `sky`, `panel`, `poses`) to make only
 its pictures, and set `CLAWD_SHOT_OUT=<folder>` to write them somewhere other than `docs/images/`.
 
 ## Layout
@@ -581,12 +665,13 @@ its pictures, and set `CLAWD_SHOT_OUT=<folder>` to write them somewhere other th
 | `bin/clawd-service` | the Services buttons: open, start, stop a service of `services.json` by its id |
 | `bin/clawd-new-session` | the New session menu: `list` the `Claude · …` Konsole profiles, `open <name>` in a new Konsole window (or tab) |
 | `bin/clawd-launch` | starts a program detached in its own systemd scope, outside plasmashell's cgroup: Konsole, Code, Dolphin |
-| `package/contents/ui/` | the widget's QML: `main.qml` (panel icon and popup), `Backend.qml` (polling and commands), `Popup.qml`, `Office.qml`, `SessionRow.qml`, `Timeline.qml`, `Recent.qml`, `Services.qml`, `ConfirmBar.qml`, `NewSessionMenu.qml`, `CompactClawd.qml`, `ClawdSprite.qml`, `ActionButton.qml` |
-| `package/contents/code/` | the widget's logic, testable with `node`: `office.mjs`, `sprite.mjs`, `format.mjs`, `services.mjs`, `history.mjs`, `theme.mjs` (the colours, type sizes and control sizes every QML file shares), `skyparts.js`; `paths.js` is written by `install.sh` |
-| `package/contents/images/` | `clawd.svg` and `office.svg` |
+| `package/contents/ui/` | the widget's QML: `main.qml` (panel icon and popup), `Backend.qml` (polling and commands), `Popup.qml`, `Office.qml`, `SessionRow.qml`, `Timeline.qml`, `Recent.qml`, `Services.qml`, `ConfirmBar.qml`, `NewSessionMenu.qml`, `StyleMenu.qml`, `CompactClawd.qml`, `ClawdSprite.qml`, `ActionButton.qml` |
+| `package/contents/code/` | the widget's logic, testable with `node`: `office.mjs` (placement, the sky), `styles.mjs` (the office styles as data), `figures.mjs` (which Clawds there are), `compact.mjs`, `sprite.mjs`, `format.mjs`, `services.mjs`, `history.mjs`, `theme.mjs` (the colours, type sizes and control sizes every QML file shares), `skyparts.js`; `paths.js` is written by `install.sh` |
+| `package/contents/images/` | `clawd.svg`, `office.svg` (the original room) and `office-open.svg`, `office-wide.svg`, `office-floors.svg` |
 | `kwin/` | the KWin script `clawd-go` loads to raise a window |
 | `tools/settings_merge.py` | adds and removes the hook in a `settings.json` |
 | `tools/extract_office_svg.py` | turns the reference office drawing (`docs/reference/Office.dc.html`) into `package/contents/images/office.svg` and `package/contents/code/skyparts.js` |
+| `tools/office_art/` | draws the rooms of the Open plan, Wide and Two floors styles into `package/contents/images/` (`build.py`, `rooms.py`, `furniture.py`, `validate.py`; see `NOTES.md` there) |
 | `tools/make_screenshots.py`, `tools/screenshots/` | make the pictures in `docs/images/` (see "The pictures") |
 | `config/accounts.default.json` | the default `accounts.json` |
 | `config/services.example.json` | the template for `services.json`, which `install.sh` copies when there is none |

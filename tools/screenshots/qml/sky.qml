@@ -14,6 +14,7 @@ Window {
 
     Office {
         id: office
+        styleId: "classic"      // the shipped window, at x 692: the crop of sky.png is made for it
         sessions: []
         popupOpen: false
     }

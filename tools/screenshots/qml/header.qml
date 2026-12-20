@@ -31,6 +31,7 @@ Window {
             backend: be
             popupOpen: true
             pinned: Cfg.pinned
+            officeStyle: Cfg.style
         }
     }
 

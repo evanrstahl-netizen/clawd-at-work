@@ -1,8 +1,8 @@
-"""svgkit: a tiny toolkit for building the mock offices as SVG on the widget's 4 px grid.
+"""svgkit: a tiny toolkit for building the office rooms as SVG on the widget's 4 px grid.
 
 A Svg is a list of grid-unit rects and polygons in paint order (one unit = 4 px, as in package/contents/images/office.svg).
 `Original` loads the shipped office.svg and cuts it into pieces by paint-order index ranges (the file is flat, and the
-reference draws one piece after the other), so the mocks can copy the real furniture and move it by whole cells.
+reference draws one piece after the other), so the rooms can copy the real furniture and move it by whole cells.
 Everything is a `rect` on the grid; the only polygons are floor lines, side walls and lamp cones, as in the widget.
 Standard library only.
 """
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 ORIGINAL_SVG = ROOT / "package" / "contents" / "images" / "office.svg"
 UNIT = 4
 
-# floor dither rows of the shipped room (ofd0..2) and two more for the deeper floors of the big mocks
+# floor dither rows of the shipped room (ofd0..2) and two more for the deeper floors of the big rooms
 PATTERNS = {
     "ofd0": "#252a30", "ofd1": "#2a3037", "ofd2": "#30363e", "ofd3": "#363d46", "ofd4": "#3b434d",
 }

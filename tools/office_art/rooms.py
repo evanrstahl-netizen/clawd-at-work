@@ -8,7 +8,7 @@ The shipped room is the base of every room: `shipped_room()` draws its furniture
 package/contents/images/office.svg), and shell() redraws its walls and floor (tests/test_office_art.py checks that the two
 together reproduce office.svg pixel for pixel).
 """
-from furniture import shell, bookcase, desk, bench, board, console, crt, rug, window_ribbon, SHADOW
+from furniture import shell, bookcase, bench, board, console, rug, window_ribbon, SHADOW
 from pieces import piece
 from svgkit import Svg
 

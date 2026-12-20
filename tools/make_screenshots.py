@@ -3,8 +3,10 @@
 
     python3 tools/make_screenshots.py [scene ...]
 
-Scenes: popup (popup.png, new-session.png, confirm.png), history (history.png), header (header.png), office (office.gif), stations
-(stations.png), sky (sky.png), panel (panel-icon.png, panel-icon.gif), poses (poses.png). With no argument every scene is rendered.
+Scenes: popup (popup.png, new-session.png, confirm.png, style-picker.png), history (history.png), header (header.png), office
+(office.gif), styles (office-<style>.png and office-<style>-stress.png for each office style), compact (compact.png, compact-floors.png),
+stations (stations.png), sky (sky.png), panel (panel-icon.png, panel-icon.gif), poses (poses.png). With no argument every scene is
+rendered.
 
 How it works. A temporary folder gets a copy of package/contents (ui, code, images) with a paths.js that points `binDir`
 at tools/screenshots/fakebin, whose scripts print canned JSON instead of reading ~/.local/state/clawd-panel or running
@@ -43,16 +45,30 @@ ACCOUNTS = {"Personal": "#ffe08a", "Work": "#5aa9e6"}  # config/accounts.default
 RANK = {"waiting": 5, "error": 4, "working": 3, "done": 2, "ready": 1, "idle": 0}
 
 
-def session(sid, project, account, state, detail, age, activity="none", subagents=0, stop_pending=False):
-    """One entry of `clawd-status sessions`: the session file the hook writes, plus station, rank and age_s."""
+def agent(kind, activity, detail="", waiting=False):
+    """One entry of a session's `agents`: its type (general, explore or review), what it does (brief, think, read, write, bash, web),
+    the one line of detail, and whether it asks for a permission."""
+    return {"type": kind, "activity": activity, "detail": detail, "waiting": waiting}
+
+
+def session(sid, project, account, state, detail, age, activity="none", subagents=0, stop_pending=False, agents=None):
+    """One entry of `clawd-status sessions`: the session file the hook writes, plus station, rank and age_s. `agents` (a list of
+    agent()) gives the session subagents of its own; the station is `meeting` only while one of them is being briefed."""
     shown = "idle" if state == "done" and age >= 600 else state
+    listed = []
+    if agents is not None:
+        subagents = len(agents)
+        for i, a in enumerate(agents):
+            listed.append({"id": f"{sid}-{i + 1}", "type": a["type"], "activity": a["activity"], "detail": a["detail"][:80],
+                           "waiting": a["waiting"], "since": NOW - age + i})
+    briefing = any(a["activity"] == "brief" for a in listed) if agents is not None else subagents > 0
     if shown != "working":
         station = shown
-    elif subagents > 0:
+    elif briefing:
         station = "meeting"
     else:
         station = activity if activity in ("think", "read", "write", "bash", "web") else "think"
-    return {
+    doc = {
         "session_id": sid,
         "cwd": f"/home/user/projects/{project}",
         "project": project,
@@ -75,6 +91,9 @@ def session(sid, project, account, state, detail, age, activity="none", subagent
         "rank": RANK[shown],
         "age_s": age,
     }
+    if agents is not None:
+        doc["agents"] = listed
+    return doc
 
 
 def document(sessions, quiet=False):
@@ -90,13 +109,17 @@ def document(sessions, quiet=False):
     }
 
 
-# The popup: six sessions on six different stations, both account colours.
+# The popup: six sessions on six different stations, both account colours; four of them have subagents (docs-site asks for a permission
+# at the door with one of its two, api-server waits on three that read and run tests, blog has one on the web, sandbox is briefing two).
 POPUP_SESSIONS = [
-    session("demo-docs-site", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 134),
-    session("demo-api-server", "api-server", "Work", "working", "waiting on 3 subagents", 95,
-            activity="think", subagents=3, stop_pending=True),
-    session("demo-blog", "blog", "Personal", "working", "Edit · index.md", 48, activity="write"),
-    session("demo-sandbox", "sandbox", "Work", "working", "Read · README.md", 12, activity="read"),
+    session("demo-docs-site", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 134,
+            agents=[agent("general", "write", "Edit · index.md"), agent("general", "bash", "Wants to run Bash: npm publish", True)]),
+    session("demo-api-server", "api-server", "Work", "working", "waiting on 3 subagents", 95, activity="think", stop_pending=True,
+            agents=[agent("explore", "read", "Read · README.md"), agent("explore", "read", "Grep · TODO"), agent("general", "bash", "Bash · npm test")]),
+    session("demo-blog", "blog", "Personal", "working", "Edit · index.md", 48, activity="write",
+            agents=[agent("review", "web", "WebSearch · pixel fonts")]),
+    session("demo-sandbox", "sandbox", "Work", "working", "Read · README.md", 12, activity="read",
+            agents=[agent("explore", "brief"), agent("general", "brief")]),
     session("demo-sketchbook", "sketchbook", "Personal", "done", "Finished · 3 m 40 s", 260),
     session("demo-my-project", "my-project", "Work", "done", "Finished · 6 m 12 s", 1500),  # 10 minutes done: idle
 ]
@@ -186,42 +209,78 @@ SERVICES = {
 PROFILES = ["Claude · Home", "Claude · docs-site", "Claude · api-server", "Claude · Home · Work"]
 
 
-def office_frame(blog="write", api="bash", docs="waiting"):
-    """The sessions of office.gif at one moment: three of them change state during the clip."""
+def office_frame(api, blog):
+    """The sessions of office.gif at one moment. api-server briefs two subagents at the meeting table, sends them to the library and the
+    terminal, and takes them back; blog's one subagent finishes and walks out through the door, and a new one is briefed and sent to the
+    desks. `api`: "brief" or "work"; `blog`: "write" (one subagent at the desks), "none" or "brief"."""
     sessions = [
         session("demo-sketchbook", "sketchbook", "Personal", "working", "Thinking", 190, activity="think"),
         session("demo-sandbox", "sandbox", "Work", "done", "Finished · 3 m 40 s", 260),
         session("demo-my-project", "my-project", "Work", "done", "Finished · 6 m 12 s", 1500),  # idle on the couch
+        session("demo-docs-site", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 134),
     ]
-    if blog == "write":
-        sessions.append(session("demo-blog", "blog", "Personal", "working", "Edit · index.md", 48, activity="write"))
+    if api == "brief":
+        agents = [agent("explore", "brief"), agent("general", "brief")]
+    elif api == "read":
+        agents = [agent("explore", "read", "Read · README.md"), agent("general", "brief")]
     else:
-        sessions.append(session("demo-blog", "blog", "Personal", "working", "Read · README.md", 48, activity="read"))
-    if api == "bash":
-        sessions.append(session("demo-api-server", "api-server", "Work", "working", "Bash · npm test", 95, activity="bash"))
-    else:
-        sessions.append(session("demo-api-server", "api-server", "Work", "done", "Finished · 1 m 10 s", 5))
-    if docs == "waiting":
-        sessions.append(session("demo-docs-site", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 134))
-    else:
-        sessions.append(session("demo-docs-site", "docs-site", "Personal", "working", "Bash · npm run build", 134, activity="bash"))
+        agents = [agent("explore", "read", "Read · README.md"), agent("general", "bash", "Bash · npm test")]
+    sessions.append(session("demo-api-server", "api-server", "Work", "working", "waiting on 2 subagents", 95, activity="think", agents=agents))
+    blog_agents = {"write": [agent("review", "write", "Edit · index.md")], "none": [], "brief": [agent("review", "brief")]}[blog]
+    sessions.append(session("demo-blog", "blog", "Personal", "working", "Edit · index.md", 48, activity="write", agents=blog_agents))
     return document(sessions)["sessions"]
 
 
 # office.gif: [seconds after the start, frame]. The last frame is the first again, so the clip loops.
 OFFICE_FRAMES = [
-    office_frame("write", "bash", "waiting"),
-    office_frame("read", "bash", "waiting"),     # blog: desks to bookshelf
-    office_frame("read", "done", "waiting"),     # api-server: terminal to coffee
-    office_frame("read", "done", "bash"),        # docs-site: door to terminal
-    office_frame("write", "done", "bash"),       # blog: bookshelf back to the desks
-    office_frame("write", "bash", "bash"),       # api-server: coffee back to the terminal
-    office_frame("write", "bash", "waiting"),    # docs-site: terminal back to the door
+    office_frame("brief", "write"),
+    office_frame("read", "write"),       # api-server's first subagent walks to the library
+    office_frame("work", "write"),       # the second to the terminal, and its lead leaves the meeting room for the whiteboard
+    office_frame("work", "none"),        # blog's subagent is done: it walks to the door and goes
+    office_frame("work", "brief"),       # a new one is briefed at the meeting table
+    office_frame("work", "write"),       # and sent to the desks
+    office_frame("brief", "write"),      # api-server's subagents come back to the meeting table
 ]
-OFFICE_EVENTS = [(0.4, 1), (0.9, 2), (2.4, 3), (3.6, 4), (4.0, 5), (4.6, 6)]
-OFFICE_LOOP_S = 6.4        # the clip's length: every walk is over (1.4 s each) and the sprites have settled
-OFFICE_FPS = 12
-OFFICE_RECORD_S = 6.8
+OFFICE_EVENTS = [(0.4, 1), (0.9, 2), (2.0, 3), (4.0, 4), (4.3, 5), (4.8, 6)]
+OFFICE_LOOP_S = 6.6        # the clip's length: every walk is over (1.4 s each) and the sprites have settled
+OFFICE_FPS = 10
+OFFICE_RECORD_S = 7.0
+
+# the office styles' pictures: a normal load (4 sessions, 9 subagents) and a stress load (6 sessions, 24 subagents)
+def _scene(specs):
+    out = []
+    for i, (project, account, station, subs) in enumerate(specs):
+        waiting = station == "waiting"
+        activity = station if station in ("think", "read", "write", "bash", "web") else "think"
+        agents = [agent(kind, act, det, w) for kind, act, det, w in subs]
+        out.append(session(f"sc-{i}", project, account, "waiting" if waiting else "working",
+                           "Wants to run Bash: npm publish" if waiting else "Working", 60 + 25 * i, activity=activity, agents=agents))
+    return document(out)["sessions"]
+
+
+STYLE_NORMAL = _scene([
+    ("docs-site", "Personal", "think", [("explore", "read", "Read · README.md", False), ("explore", "read", "Grep · TODO", False),
+                                        ("general", "bash", "Bash · npm test", False)]),
+    ("api-server", "Work", "think", [("explore", "brief", "", False), ("explore", "brief", "", False), ("review", "brief", "", False)]),
+    ("blog", "Personal", "waiting", [("general", "write", "Edit · index.md", False), ("general", "bash", "Wants to run Bash: npm publish", True)]),
+    ("sketchbook", "Work", "write", [("review", "web", "WebSearch · pixel fonts", False)]),
+])
+STYLE_STRESS = _scene([
+    ("docs-site", "Personal", "think", [("explore", "read", "Read · README.md", False), ("explore", "read", "Grep · TODO", False),
+                                        ("general", "bash", "Bash · npm test", False), ("general", "bash", "Bash · npm run build", False),
+                                        ("review", "write", "Edit · index.md", False)]),
+    ("api-server", "Work", "think", [("explore", "brief", "", False), ("explore", "brief", "", False), ("review", "brief", "", False),
+                                     ("general", "brief", "", False)]),
+    ("blog", "Personal", "waiting", [("general", "write", "Edit · post.md", False), ("general", "write", "Write · draft.md", False),
+                                     ("explore", "read", "Read · notes.md", False), ("general", "bash", "Wants to run Bash: npm publish", True)]),
+    ("sketchbook", "Work", "write", [("explore", "web", "WebFetch · docs", False), ("explore", "web", "WebSearch · pixel fonts", False),
+                                     ("general", "write", "Edit · palette.json", False), ("explore", "read", "Glob · **/*.png", False)]),
+    ("sandbox", "Work", "bash", [("general", "bash", "Bash · pytest", False), ("general", "bash", "Bash · pytest -k io", False),
+                                 ("review", "bash", "Bash · git diff", False), ("explore", "think", "", False)]),
+    ("my-project", "Personal", "web", [("explore", "web", "WebSearch · release notes", False), ("explore", "read", "Read · CHANGELOG.md", False),
+                                       ("review", "think", "", False)]),
+])
+STYLE_IDS = ["open", "classic", "wide", "floors"]
 
 # stations.png: one Clawd at each of the eleven places
 STATIONS = document([
@@ -230,8 +289,8 @@ STATIONS = document([
     session("st-write", "blog", "Personal", "working", "Edit · index.md", 60, activity="write"),
     session("st-bash", "my-project", "Work", "working", "Bash · npm test", 70, activity="bash"),
     session("st-web", "notes", "Personal", "working", "WebSearch · pixel fonts", 80, activity="web"),
-    session("st-meeting", "api-server", "Work", "working", "waiting on 3 subagents", 90, activity="think", subagents=3,
-            stop_pending=True),
+    session("st-meeting", "api-server", "Work", "working", "waiting on 3 subagents", 90, activity="think", stop_pending=True,
+            agents=[agent("explore", "brief"), agent("explore", "brief"), agent("review", "brief")]),
     session("st-waiting", "docs-site", "Personal", "waiting", "Wants to run Bash: npm publish", 100),
     session("st-ready", "demo-app", "Work", "ready", "New session", 110),
     session("st-done", "website", "Personal", "done", "Finished · 3 m 40 s", 120),
@@ -281,7 +340,7 @@ class Stage:
 
     def configure(self, **values):
         """Writes qml/config.js, the settings the QML files read."""
-        values = {"out": str(self.out), **values}
+        values = {"out": str(self.out), "style": "open", **values}
         lines = [".pragma library", ""] + [f"var {key} = {json.dumps(value)};" for key, value in values.items()]
         (self.root / "qml" / "config.js").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -358,20 +417,52 @@ def scene_popup(stage, qml):
     (stage.fake / "service").mkdir()
     (stage.fake / "service" / "stop-render.out").write_text("busy 3\n")
     (stage.fake / "service" / "stop-render.rc").write_text("4\n")
-    stage.configure(selected="demo-docs-site")
+    stage.configure(selected="demo-api-server")
     log = stage.run_qml(qml, "popup")
 
-    # popup.png: the popup as it is
+    # popup.png: the popup as it is, in the default style, with the row that has agents opened
     matte(stage.out / "popup-raw", stage.out / "popup-raw.png")
     matte(stage.out / "menu-raw", stage.out / "menu-raw.png")
     matte(stage.out / "confirm-raw", stage.out / "confirm-raw.png")
+    matte(stage.out / "styles-raw", stage.out / "styles-raw.png")
     shutil.copy(stage.out / "popup-raw.png", IMAGES / "popup.png")
+    width = geometry(log, "popup")[2]
     # new-session.png: the header and the top of the office, with the menu over them
     _, card_y, _, card_h = geometry(log, "menu")
-    magick(stage.out / "menu-raw.png", "-crop", f"852x{card_y + card_h + 20}+0+0", "+repage", IMAGES / "new-session.png")
+    magick(stage.out / "menu-raw.png", "-crop", f"{width}x{card_y + card_h + 20}+0+0", "+repage", IMAGES / "new-session.png")
+    # style-picker.png: the same with the Office style menu
+    _, card_y, _, card_h = geometry(log, "stylemenu")
+    magick(stage.out / "styles-raw.png", "-crop", f"{width}x{card_y + card_h + 20}+0+0", "+repage", IMAGES / "style-picker.png")
     # confirm.png: the Services section with the question under it
     _, sy, _, sh = geometry(log, "services")
-    magick(stage.out / "confirm-raw.png", "-crop", f"852x{sh + 28}+0+{sy - 14}", "+repage", IMAGES / "confirm.png")
+    magick(stage.out / "confirm-raw.png", "-crop", f"{width}x{sh + 28}+0+{sy - 14}", "+repage", IMAGES / "confirm.png")
+
+
+def scene_styles(stage, qml):
+    """office-<style>.png and office-<style>-stress.png: the office in each style under a normal and under a stress load."""
+    for style in STYLE_IDS:
+        for kind, sessions in (("normal", STYLE_NORMAL), ("stress", STYLE_STRESS)):
+            name = f"office-{style}" + ("" if kind == "normal" else "-stress")
+            (stage.root / "qml" / "scenario.js").write_text(
+                ".pragma library\n\n" + "\n".join(f"var {k} = {json.dumps(v, ensure_ascii=False)};" for k, v in
+                                                  {"normal": STYLE_NORMAL, "stress": STYLE_STRESS}.items()) + "\n", encoding="utf-8")
+            stage.configure(style=style, kind=kind, name=name)
+            stage.run_qml(qml, "styles")
+            shutil.copy(stage.out / f"{name}.png", IMAGES / f"{name}.png")
+
+
+def scene_compact(stage, qml):
+    """compact.png: the default style on a 1920 x 1080 screen (a short list, Services folded); compact-floors.png: Two floors, the
+    tallest room, which needs the office at 0.75 there."""
+    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
+    stage.write_fake("services.json", json.dumps(SERVICES))
+    stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
+    for style, name in (("open", "compact"), ("floors", "compact-floors")):
+        stage.configure(style=style, selected="", availableWidth=1920, availableHeight=1080 - 44)
+        log = stage.run_qml(qml, "compact")
+        print("  " + style + ": " + next(ln for ln in log if "COMPACT level" in ln).split("qml: ")[-1])
+        matte(stage.out / "compact-raw", stage.out / "compact-raw.png")
+        shutil.copy(stage.out / "compact-raw.png", IMAGES / f"{name}.png")
 
 
 def scene_history(stage, qml):
@@ -379,7 +470,7 @@ def scene_history(stage, qml):
     stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
     stage.write_fake("services.json", json.dumps(SERVICES))
     stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
-    stage.configure(selected="demo-docs-site")
+    stage.configure(selected="demo-docs-site", style="classic")
     log = stage.run_qml(qml, "history")
     matte(stage.out / "history-raw", stage.out / "history-raw.png")
     _, top, _, _ = geometry(log, "list")
@@ -435,7 +526,7 @@ def make_gif(folder, fps, out, colors=128):
 
 def scene_office(stage, qml):
     configure_scenario(stage)
-    stage.configure()
+    stage.configure(style="open")
     log = stage.run_qml(qml, "office")
     times = frame_times(log, "office")
     count = round(OFFICE_LOOP_S * OFFICE_FPS)
@@ -446,7 +537,7 @@ def scene_office(stage, qml):
 
 def scene_stations(stage, qml):
     configure_scenario(stage)
-    stage.configure()
+    stage.configure(style="open")
     stage.run_qml(qml, "stations")
     shutil.copy(stage.out / "stations-raw.png", IMAGES / "stations.png")
 
@@ -512,7 +603,7 @@ def scene_header(stage, qml):
             (False, "header-away", "Opened after 20 minutes away: what changed, for 15 seconds", POPUP_SESSIONS, True)):
         stage.write_fake("sessions.json", json.dumps(document(sessions, quiet=pinned), ensure_ascii=False))
         stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
-        stage.configure(pinned=pinned, name=name, away=away, now=NOW)
+        stage.configure(pinned=pinned, name=name, away=away, now=NOW, style="classic")
         stage.run_qml(qml, "header")
         matte(stage.out / name, stage.out / f"{name}.png")
         strip = stage.root / f"{name}-strip.png"
@@ -530,6 +621,8 @@ def scene_poses(stage, qml):
 
 SCENES = {
     "popup": scene_popup,
+    "styles": scene_styles,
+    "compact": scene_compact,
     "history": scene_history,
     "header": scene_header,
     "office": scene_office,

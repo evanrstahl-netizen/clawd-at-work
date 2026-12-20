@@ -37,14 +37,20 @@ scripts the tests write into the temporary folder.
 | `tests/test_settings_merge.py` | `tools/settings_merge.py`, `install.sh` and `uninstall.sh`: the hook is added beside other hooks, nothing else in `settings.json` changes, a second run changes nothing, backups are made, links are kept, and `services.json` and `accounts.json` are written only when absent |
 | `tests/test_widget_qml.py` | Stages a copy of the widget with fake scripts and runs `tests/qml/tst_*.qml` under `qmltestrunner` on the offscreen platform, with the real `Backend.qml` and `Popup.qml` and real clicks (QtTest `mouseClick`): rows follow the data (a poll never rebuilds a row or takes its keyboard focus; with no services there is no section), the buttons run the right commands, an exit 4 shows the confirmation bar and Cancel declines, Escape declines, the bar goes away when its facts no longer hold, a command that never answers is given up on after 150 s, the poll intervals, the GPU line, the New session menu |
 | `tests/qml/tst_history.qml` (run by the same test) | The history in the popup, on the real `Backend.qml` and `Popup.qml` with a fake `clawd-status history`: when it is asked for (on opening, every interval while open, only on opening in Quiet mode, never while closed, never by the sessions poll), the strip of an opened row (whole pixels, the state colours, the caption, the tooltip as plain text, the same row height before and after the answer), the three-second wait, the history switched off or failing, the room for it made (or not made) before the first answer so that nothing jumps, the history switched on while the popup is open read at once (and not read when it is closed), a history poll that never answers dropped after the timeout and asked again as a new process (as are the sessions and services polls, tested in `tst_services.qml` with hanging fakes; the retry has a text of its own and the next poll is plain again), the Recently finished line (closed by default, four rows then a scroll, rows updated in place, the Services section not moving while it is closed) and the note after a long absence (10 minutes exactly is not long, one second more is) |
-| `tests/qml/tst_layout.qml` (run by the same test) | The popup's layout, measured on what is drawn: no station label overlaps another or a ceiling lamp, at the system font and at each of Noto Sans, DejaVu Sans, Liberation Sans and Cantarell that is installed; no Clawd's name tag covers a label or another tag in the mock scenes; the header's summary is never cut, even with all five states and the GPU line, and neither is the note "while you were away"; the timeline of an opened row is inside the row's padding, on whole pixels and above the buttons; the Recently finished line is always one height and its rows share the session list's columns; every button is the same height and shape; session rows and Services rows share their columns; the office's art stays on whole pixels |
+| `tests/qml/tst_layout.qml` (run by the same test) | The popup's layout, measured on what is drawn: no station label overlaps another or a ceiling lamp, in every office style, at the system font and at each of Noto Sans, DejaVu Sans, Liberation Sans and Cantarell that is installed; no Clawd's name tag covers a label or another tag in the normal and stress scenes of every style; a tag is a chip and a text inside the room its Clawd leaves; the subagents' tags are chips alone in a crowd; the agent lines of an opened row (under the timeline, above the buttons, `needs you`, `and N more`, the row's height with and without them); the strings of an agent are plain text everywhere; the tooltip of a subagent; a click on a subagent opens its session; the `+N` badge; a finished subagent walking to the door and going (at once when the popup is closed); no timer running in the office while the popup is closed; the header's summary is never cut, even with all five states and the GPU line, and neither is the note "while you were away"; the timeline of an opened row is inside the row's padding, on whole pixels and above the buttons; the Recently finished line is always one height and its rows share the session list's columns; every button is the same height and shape; session rows and Services rows share their columns; the office's art stays on whole pixels |
 | `tests/history.test.mjs` | `history.mjs`: durations and times, cleaning the segments of an untrusted document, the strip's widths (whole pixels, adding up to the width in 300 random layouts, the three-second wait kept visible), the tooltip and the line under the strip, the Recently finished rows and their texts, and the "while you were away" counts and when the note is due |
 | `tests/format.test.mjs`, `tests/services.test.mjs`, `tests/theme.test.mjs` | The helpers in `format.mjs` (quoting for `/bin/sh`, ages, the header summary, state names and colours) and `services.mjs` (row texts and buttons for every service state, the GPU line, the poll plan, the `clawd-service` command line, what each exit code means, when a question goes stale), and `theme.mjs` (the shared colours, sizes, columns and tooltip delays, and the contrast of every text colour on every surface it is drawn on) |
-| `tests/office.test.mjs` | `office.mjs`: every station's position, crowds (no two Clawds on one spot, every Clawd inside the scene, at least a third of each Clawd's sprite and of its click box stays uncovered), the minis, the sky for every minute of the day |
+| `tests/office.test.mjs` | `office.mjs`: every lead station's position in the classic style, stacking order, tag mode, a cap of 40 figures with the rest counted, crowds (no two Clawds on one spot, every Clawd inside the scene, at least a third of each Clawd's sprite and of its click box stays uncovered, 300 seeded random mixes), that a second Clawd's tag keeps off a label, the time `place()` takes for 40 figures, the sky for every minute of the day, and the sky of a ribbon window |
+| `tests/figures.test.mjs` | `figures.mjs`: an agent's untrusted strings cut and cleaned, 64 agents at most, unique ids, the fallback for a script with only a `subagents` count, session letters (lowest free, kept, given back, past Z), subagent numbers (kept while the agent lives, per session, reset when none is left), the briefing rule for the lead, where each activity goes, a hostile id such as `__proto__` |
+| `tests/styles.test.mjs` | `styles.mjs`, for each of the four styles: the data is complete (size on the grid, the picture exists, windows, lamps, labels and the door inside the scene, a zone for every station and kind, places on the floor), every zone holds its declared capacity at its own places and keeps the third-uncovered guarantee, a full house, the normal scene (4 sessions, 9 subagents) and the stress scene (6, 24), exactly 40 figures and more than 40, 150 seeded random mixes, and that no Clawd's box covers a station label |
+| `tests/compact.test.mjs` | `compact.mjs`: the order in which the popup gives things up (a short list and folded Services, then 0.75, then 0.5), the room for an opened row, the width limit, a popup with no services, a small screen where nothing has room for an opened row, and that every style ends up fitting 1920 x 1080 and 1366 x 768 |
+| `tests/test_office_art.py` | `tools/office_art`: the pictures in `package/contents/images/office-*.svg` are what `build.py` draws (same bytes, twice), they pass the drawing rules (whole cells on the 4 px grid, no gradient, only the room's planes as polygons; the validator catches each kind of mistake), what `styles.mjs` says of each room's size, windows and lamps is what the drawing has, and the generator redraws the shipped room pixel for pixel (needs `rsvg-convert` and Pillow) |
+| `tests/qml/tst_styles.qml`, `tests/qml/tst_office.qml` (run by the same test) | The Office style button and menu (names, the style in use marked, keyboard: Space, Up and Down, Enter, Escape, a click outside), that a choice reaches the configuration property and the office is drawn in that style at once and without a walk, the popup's size for each style, a value the widget does not know being the default, compact mode at 1920 x 1080 and at 1366 x 768 in every style (the popup fits with a row open too, the list is three rows, the Services line is folded, says what runs and opens on a click, folds when the popup closes and opens for a question), the office scaled only when it has to be; and, on the real `Backend.qml` with the fake `clawd-status`, that the `agents` of a session become Clawds and list lines, that a script without `agents` puts its subagents at the meeting table, and that session letters stay with their session and are given back |
 | `tests/sprite.test.mjs` | `sprite.mjs` against the design reference's own sprite code (`docs/reference/Clawd.dc.html`), pose by pose and tick by tick |
 
-`tools/extract_office_svg.py` is not a test, but it validates the office drawing (grid size, the window's sky block, nothing
-else touching the window opening) and writes the same bytes on every run.
+`tools/extract_office_svg.py` is not a test, but it validates the original office drawing (grid size, the window's sky block,
+nothing else touching the window opening) and writes the same bytes on every run; `tools/office_art/build.py --check` does the
+same for the other three rooms.
 
 The QML suite has a guard for something Qt does quietly: a broken binding or a failed callback prints a warning and the
 run still exits 0, so the suite fails on any line that names the widget's files, `Binding loop`, `Unable to assign` or a
@@ -60,7 +66,12 @@ run still exits 0, so the suite fails on any line that names the widget's files,
   state folders (`tests/test_status_history.py`, `WithTheHook`) and the benches show the cost: the hook takes about 12.5 ms
   whether or not it appends a line, `clawd-status sessions` about 10 ms as before, and `clawd-status history` about 50 ms for ten
   files of 200 lines (it runs when the popup opens and every 15 s, not every second).
-- **`qmllint`** is clean (command above).
+- **The office styles render.** `python3 tools/make_screenshots.py styles compact` renders each style under the normal and the
+  stress load, and the popup at 1920 x 1080. Each picture was looked at, at its size and enlarged on the busiest rows: the
+  chips and tags, the rings, overlapping Clawds under stress, the labels, the windows' skies (by day), the walk to the door in
+  `office.gif`. The stress pictures are crowded on purpose: in Classic and in the wing of Wide the Clawds overlap by up to two
+  thirds, and each can still be read and clicked.
+- **`qmllint`** is clean (command above, apart from the `paths.js` that `install.sh` writes).
 - **A program started from the widget is out of plasmashell's cgroup.** `bin/clawd-launch sleep 30` was run for real:
   `cat /proc/<pid>/cgroup` named a `.scope` under `app.slice`, the process was its own session leader, and `kill` by its pid
   ended it. To check it with a real Konsole, Code or Dolphin, start one from the widget (New session, a service's Start, a
@@ -98,8 +109,22 @@ files fresh each time) printed none.
 These were not checked, because they need a real panel, a real prompt or a real program, and starting those from a test
 would act on a real desktop. Please look at them, and report what you see.
 
-- **The popup opened from the panel icon:** Plasma's own popup frame around the 852 px card, its position, and that its
-  height follows the content. The same content was checked in a plain window only.
+- **The popup opened from the panel icon:** Plasma's own popup frame around the card (852 to 1312 px wide, by style), its
+  position, and that its height follows the content, and a change of size when another office style is picked. The same
+  content was checked in a plain window only.
+- **Compact mode on a real screen:** the room the popup is given comes from `Plasmoid.availableScreenRect` (or, where that is
+  not there, the screen's `desktopAvailableWidth` and `desktopAvailableHeight`) read in `main.qml`; the 40 px for Plasma's popup
+  frame is a guess. The tests set the room by hand (1920 x 1080 less a 44 px panel, and 1366 x 768 less one). Not seen: that
+  Plasma gives the widget the screen it is on, that a panel on the side or at the top is subtracted, and that the popup then
+  sits inside the screen. The office at 0.75 and 0.5 is scaled, not redrawn: its labels (11 px text) are smaller and softer there.
+- **A change of office style under Plasma:** that the popup's frame follows the new width and height at once. The widget gives
+  Plasma a new preferred size; whether the dialog resizes in place or needs a second open was not seen.
+- **The agents of a real session.** `clawd-hook` and `clawd-status` are changed by someone else for the `agents` list; the
+  widget was tested against that contract with a fake script (`tests/qml/tst_office.qml`) and with invented sessions, never with a
+  real Claude Code run that starts subagents. How often an agent's activity changes in a real run, and what the walks look
+  like then, was not seen.
+- **Two floors' lift** is part of the picture. A Clawd changing floors walks in a straight line through the ceiling; none rides
+  the lift.
 - **The panel icon itself:** its size (`floor(height / 16)` whole pixels of the panel's height), the hover and open
   highlight, the badge. It was only rendered offscreen, at 44 and 60 px panel heights.
 - **The panel showing itself on a permission prompt** and hiding again after the session moves on
@@ -118,6 +143,7 @@ would act on a real desktop. Please look at them, and report what you see.
 - **Stop and Start of a real service** through the widget, end to end (the services in the tests and in the pictures are
   invented, run against stand-in `systemctl` and `konsole`), and the `busy unknown` question with a real busy command that
   hangs; it is covered by the fake-backed tests only.
+- **A subagent's tooltip and the tooltip of the `+N` badge** are the same kind of `ToolTip`; the same is true of them.
 - **The Clawd's tooltip** is a standalone `ToolTip` with a plain `Text` in it; its look under Plasma's style (colours,
   background) was not seen on screen, only that it shows on hover offscreen and holds literal text.
 - **Walking and the hover tooltip:** the animation was measured offscreen, not watched on a desktop.
@@ -142,5 +168,5 @@ would act on a real desktop. Please look at them, and report what you see.
   that never ends), the trim of a file in use by a running hook, and a Claude Code that fires hook events in an order the
   fixtures do not show were not observed; the hook's state machine is the same one as before and only its output is new.
 - **X11.** The widget was written and checked on Wayland.
-- **Agent teams.** The meeting room counts subagents only; the events of a real agent team were never captured (see
+- **Agent teams.** The office counts subagents only; the events of a real agent team were never captured (see
   [INTERNALS.md](INTERNALS.md)).
