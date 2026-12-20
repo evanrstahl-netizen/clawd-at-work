@@ -377,9 +377,24 @@ Item {
             compare(child("recent").visible, false);
             compare(child("rowTimeline").visible, false);
             compare(findChild(be, "historyTimer").running, false);
+            sh("rm -f '" + root.fakeDir + "/calls.log'");
+            const answers = be.historyAnswers;
             setSessionsFlag(true);
             compare(child("recent").visible, true);
             compare(findChild(be, "historyTimer").running, true);
+            // switched on while the popup is open: the history is read at once, not when the timer first fires (15 s)
+            tryVerify(function () { return be.historyAnswers > answers; }, 5000);
+            compare(historyCalls(), 1);
+        }
+
+        function test_the_flag_turning_on_while_the_popup_is_closed_reads_nothing() {
+            setSessionsFlag(false);
+            be.popupOpen = false;
+            sh("rm -f '" + root.fakeDir + "/calls.log'");
+            put("history.json", root.json(root.doc([], [])));
+            setSessionsFlag(true);
+            wait(400);
+            compare(historyCalls(), 0);
         }
 
         // ---- the strip ----

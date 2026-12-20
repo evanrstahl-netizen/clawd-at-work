@@ -567,6 +567,11 @@ Item {
         });
     }
 
+    // The history switched on while the popup is open (the file no-history was removed): read it now, not when the timer first fires
+    onHistoryOnHintChanged: {
+        if (ready && historyOnHint && popupOpen) pollHistory();
+    }
+
     // false until the whole item, the DataSource included, has been built: a command connected to the engine before
     // that is lost, and with it the poll that was "in flight" (seen when the Backend is created with the popup open)
     property bool ready: false
