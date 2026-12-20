@@ -278,6 +278,7 @@ Item {
         available = true;
         failedPolls = 0;
         historyOnHint = doc.history !== false;
+        usageStore.hint = doc.usage !== false;
         if (!quietBusy && epoch === quietEpoch) quiet = !!doc.quiet;
         mostUrgent = doc.most_urgent || "";
         waitingCount = Number(doc.waiting) || 0;

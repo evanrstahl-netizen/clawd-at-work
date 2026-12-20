@@ -30,7 +30,7 @@ OURS = {"hooks": [{"type": "command", "command": HOOK, "timeout": 5}]}
 # (PreCompact) that is not ours, and a command that needs shell quoting.
 OTHER_HOOKS = {
     "env": {"A": "1"},
-    "model": "opus",
+    "model": "example-model-large",
     "hooks": {
         "SessionStart": [
             {"hooks": [{"type": "command", "command": '"$(for n in node nodejs; do echo $n; done)" check-updates.js'}]},

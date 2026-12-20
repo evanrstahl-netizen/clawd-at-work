@@ -136,6 +136,7 @@ accounts=/dev/null
 
 read -r -d '' program <<'JQ'
 def str: if type == "string" then . else empty end;
+def tstr($n): if type == "string" and length >= 1 and length <= $n then . else null end;
 # one line, control characters and separators folded to single spaces, cut early to stay cheap
 def oneline: .[0:400] | gsub("[\\p{C}\\p{Z}]+"; " ") | sub("^ "; "") | sub(" $"; "");
 def cut: if length > 80 then .[0:79] + "…" else . end;
@@ -352,10 +353,16 @@ if type != "object" or .session_id != $sid then empty else
        elif $ppend and $ps == "working" and $state == "working" and (($pd // "") | startswith("waiting on ")) then
          (if $pending and $count > 0 then waiting($count) else "Thinking" end)
        else ($pd // "Working") end) as $detail
-    # Where `clawd-status usage` finds the numbers: three values of the payload, copied as they are (it checks them), no text.
-    | ($p.usage // {}) as $pu
-    | (if $aid == null and .model then [.model, .context_window.context_window_size?] else [$pu.model, $pu.context_limit] end) as $ml
-    | {transcript: (.transcript_path // $pu.transcript), model: $ml[0], context_limit: $ml[1]} as $usagesrc
+    # Where `clawd-status usage` finds the numbers: three values of the payload, copied as they are (it checks them), no text. A string
+    # that is too long (the model over 64 characters, the path over 1024), a value of another kind, and a previous record that is not an
+    # object are no value: they are not recorded and cannot slow or stop this run.
+    | (($p.usage | objects) // {}) as $pu
+    | (.model | tstr(64)) as $m
+    | ($aid == null and $m != null) as $new
+    | {transcript: ((.transcript_path | tstr(1024)) // ($pu.transcript | tstr(1024))),
+       model: (if $new then $m else ($pu.model | tstr(64)) end),
+       context_limit: (if $new then ((.context_window | objects | .context_window_size | numbers) // null)
+                       else (($pu.context_limit | numbers) // null) end)} as $usagesrc
     | ($in.cwd | str) // ($p.cwd | str) // "" | . as $cwd
     | {
         session_id: $sid,

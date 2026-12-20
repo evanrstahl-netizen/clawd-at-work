@@ -85,6 +85,17 @@ Item {
             return item;
         }
 
+        // the accounts the totals line has, and the meters that have something to say (every row has the column while usage is on)
+        function accountTexts() {
+            return collectNamed(child("usageFooter"), "usageAccount").map(function (a) { return a.text; });
+        }
+
+        function litMeters() {
+            return collectNamed(popup, "rowContext").filter(function (m) {
+                return m.visible && collectNamed(m, "contextText")[0].text !== "";
+            });
+        }
+
         function session(id, over) {
             return Object.assign({
                 session_id: id, project: "proj-" + id, cwd: "/tmp/" + id, state: "working", station: "bash", activity: "bash",
@@ -132,6 +143,7 @@ Item {
             be.usage.docText = "";
             be.usage.failed = false;
             be.usage.failures = 0;
+            be.usage.hint = true;
             popup.selectedId = "";
             findChild(be, "sessionsTimer").start();
             sh("rm -f '" + root.fakeDir + "/calls.log'");
@@ -202,7 +214,7 @@ Item {
             compare(be.usage.off, true);
             compare(findChild(be.usage, "usageTimer").running, false);
             compare(child("usageFooter").visible, false);
-            compare(collectNamed(popup, "rowContext").filter(function (m) { return m.visible; }).length, 0);
+            compare(collectNamed(popup, "rowContext").filter(function (m) { return m.visible; }).length, 0);      // the column goes too
             be.popupOpen = false;
             sh("rm -f '" + root.fakeDir + "/calls.log'");
             put("usage.json", JSON.stringify(root.doc([root.entry("a")], [root.account("Personal", "#ffe08a", 5)])));
@@ -220,8 +232,8 @@ Item {
             pollUsageNow();                          // usage.json is missing: the script fails
             compare(be.usage.failed, true);
             compare(be.usage.doc, null);
-            compare(child("usageFooter").visible, false);
-            compare(collectNamed(popup, "rowContext").filter(function (m) { return m.visible; }).length, 0);
+            compare(accountTexts().length, 0);
+            compare(litMeters().length, 0);
         }
 
         function test_one_failed_poll_keeps_what_was_known_and_three_forget_it() {
@@ -231,16 +243,16 @@ Item {
             sh("rm -f '" + root.fakeDir + "/usage.json'");
             pollUsageNow();
             compare(be.usage.failed, true);
-            compare(child("usageFooter").visible, true);
+            compare(accountTexts().length, 1);
             pollUsageNow();
-            compare(child("usageFooter").visible, true);
+            compare(accountTexts().length, 1);
             pollUsageNow();                          // the third one in a row
             compare(be.usage.doc, null);
-            compare(child("usageFooter").visible, false);
+            compare(accountTexts().length, 0);
             put("usage.json", JSON.stringify(root.doc([root.entry("a")], [root.account("Personal", "#ffe08a", 5)])));
             pollUsageNow();
             compare(be.usage.failed, false);
-            compare(child("usageFooter").visible, true);
+            compare(accountTexts().length, 1);
         }
 
         function test_an_answer_that_is_not_a_document_is_a_failure() {
@@ -294,8 +306,9 @@ Item {
             compare(rowMeter("a").visible, true);
             compare(text("a"), "62% ctx");
             compare(text("b"), "124k ctx");
-            compare(rowMeter("c").visible, false);
-            compare(rowMeter("d").visible, false);                                      // no numbers for it at all
+            compare(litMeters().length, 2);
+            compare(text("c"), "");                                                     // just compacted: the column is there and empty
+            compare(text("d"), "");                                                     // no numbers for it at all
             compare(rowMeter("a").tipText, "Context 124k of 200k (62%) · 1.8M tokens this session · model example-model-large");
             // a document that has a different number for it makes the row say so, without being rebuilt
             setUsage(root.doc([root.entry("a", { context_tokens: 190000 })], []));
@@ -373,6 +386,49 @@ Item {
             const headers = collectNamed(popup, "rowHeader");
             for (let i = 0; i < headers.length; i++) compare(headers[i].height, Theme.sizes.row);
             compare(popup.implicitHeight, before);          // no totals line without an account that has numbers
+        }
+
+        // ---- known before the first answer, and nothing moves when it comes ----
+
+        function test_the_sessions_poll_says_usage_is_off_before_any_answer() {
+            setSessions([session("a")]);
+            compare(be.usage.shown, true);
+            put("sessions.json", JSON.stringify({ sessions: [session("a")], quiet: false, history: true, usage: false, most_urgent: "working", waiting: 0 }));
+            findChild(be, "sessionsTimer").stop();
+            tryVerify(function () { return Object.keys(be.waiting).filter(function (k) { return k.indexOf(" sessions") >= 0; }).length === 0; }, 10000);
+            be.poll();
+            tryVerify(function () { return be.usage.hint === false; }, 5000);
+            compare(be.usage.doc, null);                      // no usage answer has come, and none is needed to know
+            compare(be.usage.shown, false);
+            compare(child("usageFooter").visible, false);
+            compare(collectNamed(popup, "rowContext").filter(function (m) { return m.visible; }).length, 0);
+            compare(findChild(be.usage, "usageTimer").running, false);
+            // switched on again while the popup is open: asked at once
+            put("usage.json", JSON.stringify(root.doc([root.entry("a")], [root.account("Personal", "#ffe08a", 5)])));
+            put("sessions.json", JSON.stringify({ sessions: [session("a")], quiet: false, history: true, usage: true, most_urgent: "working", waiting: 0 }));
+            sh("rm -f '" + root.fakeDir + "/calls.log'");
+            be.poll();
+            tryVerify(function () { return be.usage.hint === true && be.usage.doc !== null; }, 5000);
+            compare(child("usageFooter").visible, true);
+            findChild(be, "sessionsTimer").start();
+        }
+
+        function test_the_first_numbers_move_nothing_and_leave_no_column_to_reflow() {
+            setSessions([session("a"), session("b")]);
+            const before = popup.implicitHeight;
+            const recent = child("recent").mapToItem(popup, 0, 0).y;
+            const detail = collectNamed(popup, "rowDetail")[0];
+            const width = detail.width;
+            compare(child("usageFooter").visible, true);      // reserved while the answer has not come
+            setUsage(root.doc([root.entry("a"), root.entry("b")], [root.account("Personal", "#ffe08a", 5000)]));
+            compare(accountTexts(), ["Personal 5k"]);
+            compare(popup.implicitHeight, before);
+            compare(child("recent").mapToItem(popup, 0, 0).y, recent);
+            compare(detail.width, width);
+            // a context going away (a compaction) leaves the detail where it was
+            setUsage(root.doc([root.entry("a", { context_tokens: undefined }), root.entry("b")], [root.account("Personal", "#ffe08a", 5000)]));
+            compare(detail.width, width);
+            compare(litMeters().length, 1);
         }
     }
 }

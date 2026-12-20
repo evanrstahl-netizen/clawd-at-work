@@ -239,6 +239,7 @@ Item {
                 historyFailed: popup.backend ? popup.backend.historyFailed : false
                 historyOn: popup.backend ? !popup.backend.historyOff : false
                 usage: popup.backend ? popup.backend.usage.entryOf(sessionRow.sid) : null
+                usageOn: popup.backend ? popup.backend.usage.shown : false
                 onToggled: popup.select(sessionRow.sid)
                 onGoClicked: popup.backend.go(sessionRow.sid)
                 onCodeClicked: popup.backend.openInCode(sessionRow.cwd)
@@ -257,11 +258,13 @@ Item {
             }
         }
 
-        // The tokens of each account, under the session list: there while `clawd-status usage` has numbers for an account (not when
-        // usage is switched off, nor before it knows anything)
+        // The tokens of each account, under the session list: its line is there while usage is on and there are sessions (not when
+        // usage is switched off), and has the totals once `clawd-status usage` has numbers for an account
         UsageFooter {
             objectName: "usageFooter"
             Layout.fillWidth: true
+            // the line is there (empty) from the first frame while usage is on and there are sessions, so the numbers coming move nothing
+            reserved: popup.backend ? popup.backend.usage.shown && popup.backend.sessions.length > 0 : false
             segments: popup.backend ? popup.backend.usage.segments : []
         }
 

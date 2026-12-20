@@ -1,6 +1,6 @@
 // The context meter of a session row: "62% ctx" in the muted colour (the waiting colour above 80 %, the error colour above 95 %: the
 // thresholds are the theme's) over a thin bar that is as full as the context is. With no window known there is only the size
-// ("124k ctx"); with no context known (nothing answered yet, or just after a compaction) the meter is not there. Hovering it shows
+// ("124k ctx"); with no context known (nothing answered yet, or just after a compaction) the column is empty, and still there. Hovering it shows
 // the numbers: `Context 124k of 200k (62%) · 1.8M tokens this session · model …`, and an estimate when the user has a price table.
 // The texts, the colour and the fill are code/usage.mjs's; this file only binds them.
 //
@@ -17,13 +17,16 @@ Item {
     id: meter
 
     property var entry: null
+    // whether the column is there at all (usage is on): then it is there in every row, empty where the context is not known, so that
+    // the detail does not move when a context comes or goes
+    property bool reserved: true
 
     readonly property string label: Usage.contextText(entry)
     readonly property var fill: Usage.meterFill(entry)      // 0 to 1, null with no window
     readonly property color tint: Usage.meterColor(entry)
     readonly property string tipText: Usage.tooltip(entry)
 
-    visible: label.length > 0
+    visible: reserved
     implicitWidth: Theme.sizes.colContext
     // the same height with a bar and without one, so the text does not move when the window becomes known
     implicitHeight: text.implicitHeight + Theme.gaps.small + Theme.sizes.meter

@@ -40,6 +40,7 @@ Item {
         property QtObject usage: QtObject {
             property var entries: ({})
             property var segments: []
+            property bool shown: true      // usage is on (the sessions poll says so, and no answer says it is off)
             function entryOf(sid) { return entries[sid] || null; }
         }
         function entryOf(sid) { return entries[sid] || null; }
@@ -131,6 +132,7 @@ Item {
         function init() {
             fake.usage.entries = {};
             fake.usage.segments = [];
+            fake.usage.shown = true;
             fake.entries = {};
             fake.awayText = "";
             fake.historyOff = false;
@@ -549,8 +551,9 @@ Item {
             return named("rowContext");
         }
 
+        // the meters that have something to say (every row has the column while usage is on, empty where the context is not known)
         function litMeters() {
-            return meters().filter(function (m) { return m.visible; });
+            return meters().filter(function (m) { return m.visible && collect(m, function (it) { return it.objectName === "contextText"; })[0].text !== ""; });
         }
 
         function test_the_context_meter_has_its_own_column_and_leaves_the_detail_its_room() {
@@ -563,8 +566,9 @@ Item {
             };
             show(root.popupScene);
             const lit = litMeters();
-            compare(lit.length, 4, "the meters that are shown");
+            compare(lit.length, 4, "the meters that say something");
             compare(meters().length, 6, "every row has one");
+            compare(meters().filter(function (m) { return m.visible; }).length, 6, "and the column is there in every row");
             const state = named("rowState")[0];
             for (let i = 0; i < lit.length; i++) {
                 const m = lit[i];
@@ -581,15 +585,24 @@ Item {
             // the rows keep their height, with a meter or not
             const headers = named("rowHeader");
             for (let i = 0; i < headers.length; i++) compare(headers[i].height, Theme.sizes.row);
-            // the detail ends before the meter in a row that has one, and at the state column in a row that has none
+            // the detail ends before the meter's column in every row, in a row whose meter is empty as in one that has a number
             const row1 = meterRow("c1");
             const detail1 = collect(row1, function (it) { return it.objectName === "rowDetail"; })[0];
             const meter1 = collect(row1, function (it) { return it.objectName === "rowContext"; })[0];
             verify(detail1.mapToItem(popup, 0, 0).x + detail1.width + Theme.gaps.large <= meter1.mapToItem(popup, 0, 0).x + 0.5);
             const row6 = meterRow("c6");
             const detail6 = collect(row6, function (it) { return it.objectName === "rowDetail"; })[0];
-            const state6 = collect(row6, function (it) { return it.objectName === "rowState"; })[0];
-            compare(detail6.mapToItem(popup, 0, 0).x + detail6.width + Theme.gaps.large, state6.mapToItem(popup, 0, 0).x);
+            const meter6 = collect(row6, function (it) { return it.objectName === "rowContext"; })[0];
+            compare(detail6.width, detail1.width, "the detail does not move when a context comes or goes");
+            compare(detail6.mapToItem(popup, 0, 0).x + detail6.width + Theme.gaps.large, meter6.mapToItem(popup, 0, 0).x);
+            // with usage off there is no column, and the detail has its room back
+            const narrow = detail1.width;
+            fake.usage.shown = false;
+            wait(50);
+            verify(collect(row6, function (it) { return it.objectName === "rowContext" && it.visible; }).length === 0);
+            compare(detail6.width, narrow + Theme.sizes.colContext + Theme.gaps.large);
+            fake.usage.shown = true;
+            wait(50);
             // the project name and the account label are where they were
             compare(named("rowProject")[0].width, Theme.sizes.colProject);
             compare(named("rowAccount")[0].width, Theme.sizes.colAccount);
@@ -695,14 +708,16 @@ Item {
             ] });
         }
 
-        function test_the_totals_line_is_under_the_list_and_only_there_with_numbers() {
+        function test_the_totals_line_is_reserved_while_usage_is_on_and_the_numbers_moving_in_move_nothing() {
             show(root.popupScene);
             const footer = one("usageFooter");
-            compare(footer.visible, false);
-            const without = popup.implicitHeight;
+            compare(footer.visible, true, "reserved from the first frame");
+            compare(named("usageAccount").length, 0);
+            const before = popup.implicitHeight;
+            const recentY = one("recent").mapToItem(popup, 0, 0).y;
+            const servicesY = one("services").mapToItem(popup, 0, 0).y;
             fake.usage.segments = accountsSegments();
             wait(50);
-            compare(footer.visible, true);
             const accounts = named("usageAccount");
             compare(accounts.map(function (a) { return a.text; }), ["Personal 3.1M ≈ $4.20", "Work 870k ≈ $1.50", "Other 123M ≈ $123.45"]);
             compare(accounts.map(function (a) { return String(a.color); }), ["#ffe08a", "#5aa9e6", "#c8ced4"]);
@@ -710,19 +725,27 @@ Item {
                 verify(!accounts[i].truncated, accounts[i].text);
                 compare(accounts[i].textFormat, Text.PlainText);
             }
-            // inside the card, at the left padding, under the list and above the Recently finished line
+            // nothing under it moved, and the popup is as high as it was
+            compare(popup.implicitHeight, before);
+            compare(one("recent").mapToItem(popup, 0, 0).y, recentY);
+            compare(one("services").mapToItem(popup, 0, 0).y, servicesY);
+            // inside the card, at the dots' column, under the list and above the Recently finished line
             const at = footer.mapToItem(popup, 0, 0);
             compare(at.x, Theme.gaps.card);
-            compare(one("usageTitle").mapToItem(popup, 0, 0).x, named("rowDot")[0].mapToItem(popup, 0, 0).x);   // at the dots' column
+            compare(one("usageTitle").mapToItem(popup, 0, 0).x, named("rowDot")[0].mapToItem(popup, 0, 0).x);
             verify(at.x + footer.childrenRect.x + footer.childrenRect.width <= Theme.sizes.card - Theme.gaps.card, "the totals leave the card");
             const list = one("sessionList").mapToItem(popup, 0, 0);
             verify(at.y >= list.y + one("sessionList").height, "the totals start at " + at.y);
-            verify(at.y + footer.height <= one("recent").mapToItem(popup, 0, 0).y, "the totals run into the Recently finished line");
-            // the popup grows by the line and the gap above it, and goes back when the numbers go
-            compare(popup.implicitHeight, without + footer.height + Theme.gaps.large);
-            fake.usage.segments = [];
+            verify(at.y + footer.height <= recentY, "the totals run into the Recently finished line");
+            // gone only when usage is off (and then the popup is that line and its gap shorter), and not there with no session
+            fake.usage.shown = false;
             wait(50);
-            compare(popup.implicitHeight, without);
+            compare(footer.visible, false);
+            compare(popup.implicitHeight, before - footer.implicitHeight - Theme.gaps.large);
+            fake.usage.shown = true;
+            wait(50);
+            compare(popup.implicitHeight, before);
+            show([]);
             compare(footer.visible, false);
         }
 

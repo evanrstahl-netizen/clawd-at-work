@@ -308,22 +308,42 @@ Three things show how much of Claude Code's context a session has used and how m
   one) may not be in it.
 - A line that says `so far` instead of `this session` means a very long transcript is still being read (128 MB at most in one look).
 
-**What is read, and what never is.** The numbers are in the transcript, the file under `~/.claude/projects` that also holds the whole
-conversation, so this is the one place the panel opens it. It is read by `clawd-status usage`, only for a session that is open, in
-one streaming pass that keeps nothing but numbers: from each answer it takes the message id, the model name, whether it is a subagent's
-and the four counts of its `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`); from a
-compaction only that there was one. No message, prompt, thinking, tool input or tool output is read into a variable, shown, logged
-or written to a file: the other lines are dropped before they are parsed, and what is parsed is thrown away but for those fields.
-The hook does not open a transcript at all; it copies three values of the event it is handed into the session file, the transcript's
-path, the model and the context window's size (the one number Claude Code puts in its payloads about context). What is kept between looks is
-in `~/.local/state/clawd-panel/usage/<session id>.json` (mode 0600 in a folder of 0700): how far each transcript was read, the totals
-for each model, the size of the last answer, and the id of the last one. A session's file goes a day after it ended.
+**What is read, and what never is.** The numbers are in each open session's *transcript*, the `.jsonl` file under `~/.claude/projects`
+that also holds the whole conversation, and in the transcripts of its subagents (the folder beside it), so these are the files the
+panel opens besides its own. The reading is `clawd-status usage`, a shell script that never holds any of it: it starts four programs
+joined by pipes, `tail | head | grep | jq`, and reads back from the last one one short line of numbers.
+
+- **Which lines are parsed, in memory.** `grep` lets through only the lines that contain the text `"type":"assistant"` or
+  `"subtype":"compact_boundary"`: the answers, the compactions, and any other line that merely contains one of those two strings
+  inside something else. Every other line (your prompts, tool results, attachments) is never parsed. `jq` parses each line that gets
+  through completely, in its memory, **including the text, the thinking and the tool inputs of an answer**, holds it until the next
+  line comes, and keeps from it only the fields below.
+- **Which fields are kept.** From an answer: `message.id` (only if it is a plain id of up to 64 letters, digits, `_` and `-`),
+  `message.model` (cut to 64 characters, any character that does not belong in a model name removed), `isSidechain`, and the four
+  counts of `message.usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`), each only
+  when it is a number. From a compaction: only that there was one.
+- **What is written to disk.** `~/.local/state/clawd-panel/usage/<session id>.json` (mode 0600 in a folder of 0700): how far each
+  transcript was read and its inode, the totals for each model, the size of the last answer, the model names, the id of the last answer
+  of each file, and the account's label and colour. It is kept a day after its session ended. Nothing else is written: no line of a
+  transcript, no message, prompt, thinking, tool input or tool output is written to any file, printed, shown or logged.
+- **The hook** does not open a transcript. It copies three values of the event it is handed into the session file: the transcript's
+  path, the model's name and the context window's size (the one number Claude Code puts in its payloads about context). It runs about
+  0.4 to 0.9 ms longer than before (of about 14).
+- **Also read:** the session files (for the process, the account and those three values), and `prices.json` if you made one.
+
 The popup asks when it opens and every 15 seconds while it is open, never while it is closed, and in Quiet mode only when it opens.
 A look parses only what was added since the last one (about 20 ms with nothing new, 0.1 to 0.4 s the first time for a transcript of 50 MB).
 
+**Limits of the numbers.** A session that has been compacted may be undercounted: the request that writes a compaction's summary may not be
+recorded as an answer in the transcript, so it is not counted (the tooltip's "tokens this session" means the answers the transcript
+holds). A file that is emptied and written again keeps being read from where it was unless its byte at that place is not the end of a line
+(which it nearly always is not); one rewritten to exactly its old length is not noticed.
+
 **To turn it off,** create an empty file: `touch ~/.local/state/clawd-panel/no-usage`. The hook then records nothing, `clawd-status usage`
-opens nothing (no session file, no transcript, no price table), deletes what it had kept, and the popup shows no meter and no totals.
-`rm` the file to turn it on again.
+opens nothing (no session file, no transcript, no price table), and the popup shows no meter and no totals (the room for them goes too).
+`rm` the file to turn it on again. What was kept in `usage/` is deleted the next time `clawd-status sessions` or `clawd-status usage` runs,
+which is within a second or two while the widget runs; with the widget stopped, run either by hand, or `rm -r ~/.local/state/clawd-panel/usage`
+to remove it at once.
 
 **Cost, only if you want it.** A subscription is not billed by the token, so the panel shows no dollar figure unless you give it
 prices, and then always as an estimate (`≈ $1.20`). Copy [config/prices.example.json](config/prices.example.json) to

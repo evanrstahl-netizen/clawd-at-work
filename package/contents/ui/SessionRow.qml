@@ -36,6 +36,7 @@ Item {
 
     // The tokens and the context: this session's entry of the last `clawd-status usage` (code/usage.mjs; null: none known)
     property var usage: null
+    property bool usageOn: true         // usage is on: the meters' column is there (empty for a session with no context yet)
 
     signal toggled()
     signal goClicked()
@@ -137,6 +138,7 @@ Item {
                 Layout.alignment: Qt.AlignVCenter
                 Layout.preferredWidth: Theme.sizes.colContext
                 entry: row.usage
+                reserved: row.usageOn
             }
             ColumnLayout {
                 objectName: "rowState"

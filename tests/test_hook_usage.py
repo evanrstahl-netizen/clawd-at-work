@@ -5,12 +5,15 @@ $CLAWD_STATE_DIR/no-usage that turns the recording off.
 Like the other hook tests, every run uses temp folders and a clean environment.
 """
 import json
+import subprocess
+import time
 import unittest
 
 from tests.test_hook import KEYS, SID, T0, HookCase, fixture
+from tests.usage_helpers import STATUS
 
 TRANSCRIPT = "/home/user/.claude/projects/-tmp-clawd-fixture-work/11111111-2222-4333-8444-555555555555.jsonl"
-MODEL = "claude-haiku-5-5"            # what the recorded payloads carry
+MODEL = "example-model-large"            # what the recorded payloads carry
 LIMIT = 1000000
 
 
@@ -104,6 +107,90 @@ class Recorded(HookCase):
                 self.assertNotIn(marker, path.read_text(encoding="utf-8", errors="replace"), str(path))
 
 
+class Bounded(HookCase):
+    """What the hook does with values that are the wrong kind or too big: it copies three values and must never be slowed, stopped or
+    made to write a file that `clawd-status sessions` cannot read by them (it reads at most 64 KB of a session file)."""
+
+    def sessions_listed(self):
+        done = subprocess.run([str(STATUS), "sessions"], capture_output=True, env=self.env())
+        return [s["session_id"] for s in json.loads(done.stdout)["sessions"]]
+
+    def timed(self, payload, now=T0):
+        started = time.monotonic()
+        self.run_hook(payload, now)
+        return time.monotonic() - started
+
+    def test_a_model_of_100_kb_is_not_recorded_and_costs_no_time_and_no_session(self):
+        took = self.timed(fixture("PreToolUse_Edit", model="m" * 100_000))
+        self.assertLess(took, 1.0)                            # it was 1.7 s: the time grew with the square of the length
+        self.assertLess(self.session_path().stat().st_size, 8192)
+        self.assertEqual(self.read()["state"], "working")
+        self.assertEqual(self.read()["usage"], {"transcript": TRANSCRIPT, "model": None, "context_limit": None})
+        self.assertEqual(self.sessions_listed(), [SID])       # a file over 64 KB made the session vanish from the widget
+
+    def test_a_transcript_path_of_100_kb_is_not_recorded_either(self):
+        took = self.timed(fixture("PreToolUse_Edit", transcript_path="/" + "x" * 100_000 + ".jsonl"))
+        self.assertLess(took, 1.0)
+        self.assertLess(self.session_path().stat().st_size, 8192)
+        self.assertEqual(self.read()["usage"], {"transcript": None, "model": MODEL, "context_limit": LIMIT})
+        self.assertEqual(self.sessions_listed(), [SID])
+
+    def test_the_longest_values_that_are_kept_and_the_shortest_that_are_not(self):
+        usage = self.event("PreToolUse_Edit", model="m" * 64, transcript_path="/" + "x" * 1023)["usage"]
+        self.assertEqual((len(usage["model"]), len(usage["transcript"])), (64, 1024))
+        usage = self.event("PreToolUse_Edit", model="m" * 65, transcript_path="/" + "x" * 1024)["usage"]
+        self.assertEqual((usage["model"], usage["transcript"]), ("m" * 64, "/" + "x" * 1023))    # not recorded: the earlier ones stay
+
+    def test_a_context_window_of_the_wrong_kind_is_not_a_limit(self):
+        for window in ("text", 5, [1, 2], None, True, {"context_window_size": "x"}, {"context_window_size": None}, {"context_window_size": [1]},
+                       {"context_window_size": {"a": 1}}, {"context_window_size": True}, {"context_window_size": "9" * 100_000}):
+            with self.subTest(window=str(window)[:40]):
+                self.session_path().unlink(missing_ok=True)
+                self.run_hook(fixture("PreToolUse_Edit", context_window=window), now=T0)
+                self.assertEqual(self.read()["state"], "working")
+                self.assertIsNone(self.read()["usage"]["context_limit"])
+
+    def test_values_of_the_wrong_kind_are_never_recorded(self):
+        for odd in (5, ["x"], {"a": 1}, True, False, 1.5):
+            with self.subTest(odd=odd):
+                self.session_path().unlink(missing_ok=True)
+                self.run_hook(fixture("PreToolUse_Edit", model=odd, transcript_path=odd), now=T0)
+                self.assertEqual(self.read()["state"], "working")
+                self.assertEqual(self.read()["usage"], {"transcript": None, "model": None, "context_limit": None})
+
+    WRONG_USAGE = ["abc", "", 5, 0, 1.5, True, False, None, [1], [], [{"model": "x"}], {}, {"model": 5, "transcript": [1], "context_limit": "x"},
+                   {"model": {"a": 1}, "transcript": {"b": 2}, "context_limit": [3]}, {"model": "m" * 100_000, "transcript": "/" + "x" * 5000},
+                   {"model": None, "transcript": None, "context_limit": None}, {"context_limit": 1e308}]
+
+    def test_a_previous_usage_of_every_wrong_kind_never_stops_the_hook(self):
+        for wrong in self.WRONG_USAGE:
+            with self.subTest(previous=str(wrong)[:40]):
+                self.session_path().unlink(missing_ok=True)
+                self.event("UserPromptSubmit", now=T0)
+                doc = self.read()
+                doc["usage"] = wrong
+                self.session_path().write_text(json.dumps(doc))
+                # an event that carries no model (it reads the previous record), then one that does, then one that does not again
+                self.run_hook(fixture("PostToolUse", model=None, context_window=None), now=T0 + 1)
+                after = self.read()
+                self.assertEqual(after["state"], "working", "the event was not written")
+                self.assertEqual(after["since"], T0)
+                self.assertEqual(set(after["usage"]), {"transcript", "model", "context_limit"})
+                self.assertEqual(after["usage"]["transcript"], TRANSCRIPT)
+                self.assertLess(self.session_path().stat().st_size, 8192)
+                self.run_hook(fixture("Stop"), now=T0 + 2)
+                self.assertEqual(self.read()["state"], "done")
+                self.assertEqual(self.read()["usage"], {"transcript": TRANSCRIPT, "model": MODEL, "context_limit": LIMIT})
+
+    def test_a_previous_usage_with_a_good_part_keeps_that_part(self):
+        self.event("UserPromptSubmit", now=T0)
+        doc = self.read()
+        doc["usage"] = {"model": "example-model-small", "transcript": "/home/user/x.jsonl", "context_limit": "x"}
+        self.session_path().write_text(json.dumps(doc))
+        self.run_hook(fixture("UserPromptSubmit"), now=T0 + 1)
+        self.assertEqual(self.read()["usage"], {"transcript": TRANSCRIPT, "model": "example-model-small", "context_limit": None})
+
+
 class Switch(HookCase):
     def test_with_no_usage_the_session_file_has_no_usage_key(self):
         (self.state).mkdir(exist_ok=True)
@@ -111,7 +198,7 @@ class Switch(HookCase):
         s = self.event("PreToolUse_Edit")
         self.assertNotIn("usage", s)
         self.assertEqual(set(s), KEYS - {"usage"})
-        self.assertNotIn("claude-haiku", self.session_path().read_text())
+        self.assertNotIn("example-model-large", self.session_path().read_text())
         self.assertNotIn(".jsonl", self.session_path().read_text())
 
     def test_switching_it_off_drops_what_was_recorded_at_the_next_event_and_on_again_brings_it_back(self):

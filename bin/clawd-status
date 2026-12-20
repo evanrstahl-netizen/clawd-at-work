@@ -9,7 +9,7 @@
 #
 # sessions: reads $CLAWD_STATE_DIR/sessions/*.json (default state dir: ~/.local/state/clawd-panel), which
 # clawd-hook writes, and prints
-#   {"sessions": [<the file, with state, station, rank, age_s and agents>], "quiet": bool, "history": bool,
+#   {"sessions": [<the file, with state, station, rank, age_s and agents>], "quiet": bool, "history": bool, "usage": bool,
 #    "most_urgent": state|null, "waiting": int}
 # sorted by rank (waiting 5, error 4, working 3, done 2, ready 1, idle 0), then by `since` (the session that has been
 # in its state longest first), then by id. A `done` session whose `since` is 600 s or more old is shown as `idle`.
@@ -25,7 +25,9 @@
 # It runs every second, so in the steady state it starts jq and nothing else (stat and rm only when something is
 # pruned): the files are read with builtins and the process check reads /proc with a builtin too.
 # `quiet` is whether $CLAWD_STATE_DIR/quiet exists; `history` is false while $CLAWD_STATE_DIR/no-history exists (the widget
-# keeps room for the history only while it is true, so it knows before it has ever asked for one).
+# keeps room for the history only while it is true, so it knows before it has ever asked for one); `usage` is false while
+# $CLAWD_STATE_DIR/no-usage exists (the meters and the totals line are there from the first frame or never), and that file also makes
+# this command delete the cache folder $CLAWD_STATE_DIR/usage, the one cost being a test for the folder.
 # A pruned session that has a history file (see below) and no `ended` line at its end gets one, with "lost": true: the hook
 # would have written it at SessionEnd, so a session that died without one shows as ended, not as running for ever. That costs
 # one more jq call, only when such a session is pruned. That is the one time `sessions` touches a history file: it reads the
@@ -138,6 +140,33 @@ quiet=false
 [[ -e $state_dir/quiet ]] && quiet=true
 history_on=true
 [[ -e $state_dir/no-history ]] && history_on=false
+usage_on=true
+[[ -e $state_dir/no-usage ]] && usage_on=false
+
+# usage_ends_a_line <file> <offset>: whether the byte before <offset> is a newline (where a look stops, it always is)
+usage_ends_a_line() {
+    local n
+    n=$(tail -c +"$2" -- "$1" | head -c 1 | wc -l)
+    [[ $n == 1 ]]
+}
+
+# usage_forget: while the file no-usage exists, what a look kept goes: the cache files (<session id>.json, and a temporary file left
+# by a look that was killed), and the folder if it is then empty. A link or a folder in their place is left alone. Nothing is opened
+# for reading.
+usage_forget() {
+    local f
+    local -a gone=()
+    [[ -d $usage_dir && ! -L $usage_dir ]] || return 0
+    shopt -s nullglob
+    for f in "$usage_dir"/*.json "$usage_dir"/.*.tmp; do
+        [[ -f $f && ! -L $f ]] && gone+=("$f")
+    done
+    (( ${#gone[@]} )) && rm -f -- "${gone[@]}"
+    rmdir -- "$usage_dir" 2> /dev/null
+    return 0
+}
+
+usage_dir=$state_dir/usage
 
 # a session id as the hook writes it: it is the file's name, so nothing else is ever opened or deleted
 sid_re='^[A-Za-z0-9_-]{1,128}$'
@@ -431,10 +460,11 @@ def corrected($r; $since; $extra):
       elif $p[0] == "stale" then $r + {stale: true, stale_s: ($p[1] | tonumber)}
       else $r end ]
 | sort_by([-.rank, .since, .session_id]) as $s
-| {sessions: $s, quiet: $quiet, history: $history, most_urgent: ($s[0].state // null), waiting: ([$s[] | select(.state == "waiting")] | length)}
+| {sessions: $s, quiet: $quiet, history: $history, usage: $usage, most_urgent: ($s[0].state // null), waiting: ([$s[] | select(.state == "waiting")] | length)}
 JQ
 
 cmd_sessions() {
+    [[ $usage_on == false && -d $usage_dir ]] && usage_forget      # no-usage: what a look kept goes (one test when there is nothing to do)
     local dir=$state_dir/sessions
     local -a args=()
     local f name content
@@ -601,7 +631,7 @@ JQ
             for key in "${!patch[@]}"; do
                 patches+=${patches:+,}\"$key\":\"${patch[$key]}\"
             done
-            if doc=$(printf '[%s]' "$live" | jq -c --argjson quiet "$quiet" --argjson history "$history_on" --argjson now "$now" \
+            if doc=$(printf '[%s]' "$live" | jq -c --argjson quiet "$quiet" --argjson history "$history_on" --argjson usage "$usage_on" --argjson now "$now" \
                     --argjson patch "{$patches}" "$jq_common"$'\n'"$jq_overlay") && [[ -n $doc ]]; then
                 printf '%s\n' "$doc"
                 return 0
@@ -609,7 +639,7 @@ JQ
         fi
     fi
 
-    printf '{"sessions":[%s],"quiet":%s,"history":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$history_on" "$first" "$nwait"
+    printf '{"sessions":[%s],"quiet":%s,"history":%s,"usage":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$history_on" "$usage_on" "$first" "$nwait"
 }
 
 # one probe, cut off after $1 seconds (and killed 1 s later if it ignores that); no stdin
@@ -1192,14 +1222,16 @@ JQ
 # which clawd-hook copies from the payload) and nothing else: the transcript is the one file that holds them (the hook payloads carry
 # the model and the context window's size, not what is used; they are recorded by the hook, which is how the limit is known).
 #
-# What is read, and what is not. A transcript is the file with the whole conversation in it, so it is read in one streaming pass that
-# keeps only numbers: `grep -F` hands jq the lines of assistant responses and compactions (every other line is dropped by grep and
-# is never parsed), and the jq program takes from a response only `message.id`, `message.model`, `isSidechain` and the four token counts
-# of `message.usage` (input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens); from a compaction only the fact
-# that one happened (`type` system, `subtype` compact_boundary). It prints a state of numbers, a model name and one opaque response id.
-# Nothing else of any line ever reaches a variable, an output, a log or a file. The session file is read for its pid, its account and
-# its `usage` record (the transcript's path, the model and the window), prices.json for its prices and limits; the detail line and the
-# rest of the session file are parsed along with them and used for nothing.
+# What is read, and what is not. A transcript is the file with the whole conversation in it. This script never holds any of it: it
+# starts `tail | head | grep | jq` and reads back one line of numbers. `grep -F` lets through the lines that contain `"type":"assistant"` or
+# `"subtype":"compact_boundary"` (answers, compactions, and any line that merely contains one of the strings in nested JSON); every other
+# line is never parsed. jq parses each line that gets through completely, in memory (the text, thinking and tool inputs of an answer
+# included), holds it as one variable until the next line, and keeps only `message.id` (a plain id of up to 64 characters, else none),
+# `message.model` (64 characters, a plain name), `isSidechain` and the four token counts of `message.usage` (input_tokens, output_tokens,
+# cache_read_input_tokens, cache_creation_input_tokens); from a compaction only that one happened. It prints a state of numbers, model
+# names and one opaque response id. Nothing else of any line reaches a variable of this script, an output, a log or a file. The session
+# file is read for its pid, its account and its `usage` record (the transcript's path, the model and the window), prices.json for its
+# prices and limits; the detail line and the rest of the session file are parsed along with them and used for nothing.
 #
 # The cache, $state_dir/usage/<session id>.json (folder 0700, files 0600, written through a temporary file and mv): for the transcript
 # and for each subagent transcript, how far it was read (`off`, always the end of a whole line), its inode (a replaced file is read again
@@ -1417,23 +1449,6 @@ usage_end() {
     return 0
 }
 
-# usage_forget: while the file no-usage exists, what a look kept goes: the cache files (<session id>.json, and a temporary file left
-# by a look that was killed), and the folder if it is then empty. A link or a folder in their place is left alone. Nothing is opened
-# for reading.
-usage_forget() {
-    local f
-    local -a gone=()
-    [[ -d $usage_dir && ! -L $usage_dir ]] || return 0
-    shopt -s nullglob
-    for f in "$usage_dir"/*.json "$usage_dir"/.*.tmp; do
-        [[ -f $f && ! -L $f ]] && gone+=("$f")
-    done
-    (( ${#gone[@]} )) && rm -f -- "${gone[@]}"
-    rmdir -- "$usage_dir" 2> /dev/null
-    return 0
-}
-
-usage_dir=$state_dir/usage
 
 cmd_usage() {
     if [[ -e $state_dir/no-usage ]]; then
@@ -1558,6 +1573,11 @@ cmd_usage() {
         if [[ -n ${f_st[$id]-} ]]; then
             if [[ ${f_ino[$id]} == "$ino" ]] && (( f_off[$id] <= size )); then
                 start_at=${f_off[$id]} st=${f_st[$id]}
+                # a file that was emptied and written again keeps its inode: where the last look stopped the byte before must end a line,
+                # and it does not in nearly every such file (a rewrite that puts a newline exactly there is not seen)
+                if (( start_at > 0 && size > start_at )) && ! usage_ends_a_line "$path" "$start_at"; then
+                    start_at=0 st=$zero scanned=true
+                fi
             else
                 scanned=true                  # the file is another one, or shorter: read again from its start
             fi
@@ -1573,7 +1593,12 @@ cmd_usage() {
                 if (( to - start_at > budget )); then to=$((start_at + budget)); behind=true; fi
                 usage_end "$path" "$start_at" "$to"
                 end=$REPLY
-                (( end == start_at )) && [[ $behind == true ]] && end=$to      # a line longer than the budget: it is given up
+                if (( end == start_at )) && [[ $behind == true ]]; then
+                    # a line longer than the budget: it is given up, with what follows it up to the last line that is whole (the next look
+                    # starts at a line, as a look always does)
+                    usage_end "$path" "$to" "$size"
+                    (( REPLY > to )) && { end=$REPLY; behind=false; }
+                fi
                 if (( end > start_at )); then
                     budget=$((budget - (end - start_at)))
                     agent=true
@@ -1624,7 +1649,7 @@ cmd_usage() {
         [[ ! -L $usage_dir ]] || continue
         [[ -d $usage_dir ]] || mkdir -p -- "$usage_dir" || continue
         tmp=$usage_dir/.$name.$$.tmp
-        { printf '%s\n' "$json" > "$tmp" && mv -f -- "$tmp" "$usage_dir/$name.json"; } || rm -f -- "$tmp"
+        { printf '%s\n' "$json" > "$tmp" && mv -f -T -- "$tmp" "$usage_dir/$name.json"; } || rm -f -- "$tmp"
     done
     (( ${#deletes[@]} )) && rm -f -- "${deletes[@]}"
     # a temporary file left by a look that was killed: of exactly that shape, a plain file, a minute old

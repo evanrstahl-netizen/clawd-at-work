@@ -25,8 +25,11 @@ single `jq` call and without starting another program.
 The hook is registered for these 13 events: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure,
 PermissionRequest, PermissionDenied, Notification, SubagentStart, SubagentStop, Stop, StopFailure and SessionEnd.
 
-For [Tokens and context](#tokens-and-context) it also copies three values of the payload into the session file, as they are: the
-transcript's path, the model and the context window's size. It never opens the transcript. They cost about 0.2 ms of the 14.
+For [Tokens and context](#tokens-and-context) it also copies three values of the payload into the session file: the
+transcript's path (at most 1024 characters), the model (at most 64) and the context window's size (a number); a longer string, a value of
+another kind and a previous `usage` that is not an object are not recorded and cannot slow or stop the run (a 100 KB model once made the
+hook 1.7 s slow and the session file too big for `clawd-status sessions` to read). It never opens the transcript. They cost 0.4 to 0.9 ms of
+the 14 (two measurements, one by the author and one by a reviewer; `jq` compiles its program on every run, so every added filter costs).
 Of the payload's `context_window` only `context_window_size` is ever there (the tokens in use are not in any payload), and it
 comes with `model` in the payloads of the tool events, Stop and SubagentStop.
 
@@ -64,7 +67,7 @@ and escapes them for notifications. They are still your commands in a file: the 
 | `host` | `konsole`, `code` (VS Code), `desktop` (the Claude app) or `other` |
 | `konsole` | `service`, `window` and `session` from Konsole's `KONSOLE_DBUS_*` variables, for `host` `konsole`; otherwise `null` |
 | `account` | `label` and `color` from `accounts.json` |
-| `usage` | `{transcript, model, context_limit}`: the payload's `transcript_path`, `model` and `context_window.context_window_size`, copied as they are (the reader checks them; `null` when the payload had none). The lead's events set `model` and `context_limit` together, a subagent's event (it has an `agent_id`) changes neither, and an event without a model (a prompt, a start) keeps them. The key is missing while the file `no-usage` exists. `clawd-status sessions` does not pass it on. See [Tokens and context](#tokens-and-context) |
+| `usage` | `{transcript, model, context_limit}`: the payload's `transcript_path` (a string of 1 to 1024 characters), `model` (1 to 64) and `context_window.context_window_size` (a number), `null` for what the payload had not or had in another form (the reader checks the ranges). The lead's events set `model` and `context_limit` together, a subagent's event (it has an `agent_id`) changes neither, and an event without a model (a prompt, a start) keeps them. The key is missing while the file `no-usage` exists. `clawd-status sessions` does not pass it on, but says `"usage": false` while `no-usage` exists (see below). See [Tokens and context](#tokens-and-context) |
 
 ## Events and states
 
@@ -563,12 +566,16 @@ detail line included, is parsed along and dropped), the cache files, `prices.jso
 live session its transcript and the files of its subagents. Nothing is opened while `no-usage` exists.
 
 A transcript is read as `tail -c +<offset> | head -c <length> | grep -a -F -e '"type":"assistant"' -e '"subtype":"compact_boundary"' | jq`.
-`grep` keeps the lines of answers and compactions and drops the others, which are never parsed. The `jq` program takes from an answer
-only `message.id` (kept when it is `[A-Za-z0-9_-]{1,64}`), `message.model` (cut to 64 characters, anything outside
-`[A-Za-z0-9._:/@+[]-]` removed), `isSidechain`, and `message.usage`'s four counts (each a number from 0 to 1e15, else 0); from a compaction only that it
-happened. Its output is a state of numbers, a model name and one id. Nothing else of any line reaches a variable, an output or a file; a
-marker planted in every kind of text of a transcript is searched for in the answer, the cache and stderr by the tests, and is
-not there.
+The shell script never holds any of it: the bytes go from program to program through pipes, and the script reads back one line of
+numbers. `grep` lets through the lines that contain either string: answers, compactions, **and any line that merely contains one of the
+strings in nested JSON**; the other lines are never parsed. `jq` parses every line that gets through completely, in memory (the text, the thinking
+and the tool inputs of an answer included), holds it as one variable until the next line, and keeps from it only: `message.id` (kept when it is
+`[A-Za-z0-9_-]{1,64}`, else it is no id), `message.model` (cut to 64 characters, anything outside `[A-Za-z0-9._:/@+[]-]` removed),
+`isSidechain`, and `message.usage`'s four counts (each a number from 0 to 1e15, else 0); from a compaction only that it happened. Its
+output is a state of numbers, model names and one id, which is what goes to the cache. Nothing else of any line reaches a variable of
+the script, an output, a log or a file. The tests plant a marker in every kind of text of a transcript, in ids and model names (with
+`$(...)`, line breaks, 500 characters, after the 64th character), and search the answer, the cache and stderr for it, and sample the
+arguments and the environment of every program a look starts while it reads 60 MB; the marker is nowhere.
 
 An answer is counted once however many lines it has: the line that repeats the id of the last one replaces it. `<synthetic>`
 answers (what an interrupted request leaves, with no usage) are skipped. In the lead's file an answer with `isSidechain` true is
@@ -633,18 +640,18 @@ after a newline: a line still being written is left for the next look) and its s
 were split over two looks), `ctx` the context after the last answer (null after a compaction), `model` the last answer's model.
 It holds numbers, model names, one id for each file, the account's label and colour (the session file's), and nothing from a conversation.
 
-A look reads a file again from its start when its inode changed (a replaced file) or it is shorter than the offset (a truncated one).
+A look reads a file again from its start when its inode changed (a replaced file), it is shorter than the offset (a truncated one), or, before it reads on, the byte before the offset is not a newline (a file emptied and written again under the same inode: a rewrite that happens to put a newline exactly there, or one regrown to exactly its old length, is not seen).
 It reads at most `CLAWD_USAGE_MAX_SCAN` bytes (default 128 MiB) in all, the lead's file first; a longer transcript is read on in steps over the
 next looks, and cuts the budget at a newline (a line longer than what is left is given up). A cache is written when something was read, when
 there was none, and at least every 5 minutes; one that is damaged is started again. A cache whose session is gone is kept for
 `CLAWD_USAGE_TTL` (24 h) from its last write, then deleted; a damaged one of a gone session is deleted at once. With `no-usage` the files and
-the folder are deleted at once. The cost of a look: about 20 ms with nothing new (a `stat` of the files, two `jq` runs), about 60 ms with an answer
+the folder are deleted by the next `clawd-status usage` or `clawd-status sessions` (the second does it with one test for the folder). The cost of a look: about 20 ms with nothing new (a `stat` of the files, two `jq` runs), about 60 ms with an answer
 added to each of 5 sessions, and for the first look at a transcript 0.1 s (73 MB, 25 % of it answers), 0.3 s (50 MB, 38 % of it
 answers), 1.5 s for 256 MiB of the densest synthetic shape, which is why the budget is 128 MiB. `tests/bench_status.sh` prints them.
 
 ### The widget
 
-`UsageStore.qml` (the `usage` property of `Backend.qml`) runs the command, keeps the last good answer (an unchanged one leaves everything alone;
+`clawd-status sessions` carries `"usage": bool` (false while `no-usage` exists) as it carries `"history"`: `UsageStore.hint` is set from it at each poll, so that the meters' column (in every row, empty where the context is not known) and the totals line (while there is a session) are either there from the first frame or never, and the first numbers move nothing. `UsageStore.qml` (the `usage` property of `Backend.qml`) runs the command, keeps the last good answer (an unchanged one leaves everything alone;
 three failed polls in a row forget it) and stops its timer for an answer that says `enabled: false`. `code/usage.mjs` makes the texts (tests
 in `tests/usage.test.mjs`): `124k`, `1.8M`, `62%`, `≈ $1.20`, the meter's colour from the theme's `thresholds` (above 80 and 95 whole percent), the tooltips and
 the accounts' segments; every text of the answer (model, labels, currency) is cut to one plain line and drawn as plain text. `ContextMeter.qml`

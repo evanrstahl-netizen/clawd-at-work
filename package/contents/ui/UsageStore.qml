@@ -28,9 +28,18 @@ Item {
     property int timeoutMs: 20000
     property int intervalMs: 15000
 
-    // the answer says usage is switched off: nothing is shown and the timer stops
-    readonly property bool off: doc !== null && doc.enabled === false
+    // Whether the sessions poll says usage is on (`"usage"` in `clawd-status sessions`, false while the file no-usage exists): known from the
+    // first poll, before any answer here, so that the meters' column and the totals line are either there from the first frame or never.
+    // An answer that says `enabled: false` also switches it off: nothing is shown and the timer stops.
+    property bool hint: true
+    readonly property bool off: !hint || (doc !== null && doc.enabled === false)
+    readonly property bool shown: !off
     readonly property var segments: off ? [] : Logic.accountSegments(doc)
+
+    // switched on while the popup is open: asked at once
+    onHintChanged: {
+        if (hint) poll();
+    }
 
     // a session's numbers: code/usage.mjs's entry, or null
     function entryOf(sid) {

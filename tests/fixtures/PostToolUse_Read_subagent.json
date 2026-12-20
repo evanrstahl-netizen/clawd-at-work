@@ -9,7 +9,7 @@
   "effort": {
     "level": "medium"
   },
-  "model": "claude-haiku-5-5",
+  "model": "example-model-large",
   "context_window": {
     "context_window_size": 1000000
   },

@@ -307,6 +307,24 @@ class Incremental(UsageCase):
         self.assertEqual(s["total_tokens"], split_tokens(i=5, o=5, r=50))
         self.assertEqual(s["context_tokens"], 55)
 
+    def test_a_transcript_that_was_emptied_and_written_again_under_the_same_inode_is_read_from_the_start(self):
+        old = reply("m1", i=1, o=1, r=1000) + reply("m2", i=1, o=1, r=2000)
+        path = self.write(old)
+        self.session()
+        self.look()
+        inode = path.stat().st_ino
+        new = reply("n1", i=7, o=7, r=50, text="a longer invented reply than before " * 5) + reply("n2", i=8, o=8, r=60, text="and another " * 30) \
+            + reply("n3", i=9, o=9, r=70)
+        self.assertGreater(len(new.encode()), len(old.encode()))
+        self.assertNotEqual(new.encode()[len(old.encode()) - 1:len(old.encode())], b"\n")      # the case this guard sees
+        with open(path, "r+b") as f:
+            f.truncate(0)
+            f.write(new.encode())
+        self.assertEqual(path.stat().st_ino, inode)
+        s = self.one(self.look())
+        self.assertEqual(s["total_tokens"], split_tokens(i=24, o=24, r=180))
+        self.assertEqual(s["context_tokens"], 9 + 70)
+
     def test_a_transcript_that_shrank_is_read_from_the_start(self):
         path = self.write(reply("m1", i=1, o=1, r=1000) + reply("m2", i=1, o=1, r=2000))
         self.session()
@@ -350,7 +368,7 @@ class Incremental(UsageCase):
         self.assertEqual(seen[-1][0], 60 * 2)
         self.assertEqual(self.one(self.look())["total_tokens"], split_tokens(i=60, o=60, r=600))
 
-    def test_a_single_line_longer_than_the_budget_does_not_stop_the_reader_for_good(self):
+    def test_a_single_line_longer_than_the_budget_is_given_up_with_what_follows_and_the_reader_goes_on_after_it(self):
         text = reply("m1", i=1, o=1, r=10, text="x" * 5000) + reply("m2", i=2, o=2, r=20)
         self.write(text)
         self.session()
@@ -359,7 +377,8 @@ class Incremental(UsageCase):
             if s["complete"]:
                 break
         self.assertTrue(s["complete"], s)
-        self.assertGreaterEqual(s["total_tokens"]["input"], 2)
+        self.append(reply("m3", i=4, o=4, r=40))
+        self.assertGreaterEqual(self.one(self.look(CLAWD_USAGE_MAX_SCAN="1000"))["total_tokens"]["input"], 4)    # what is appended later is read
 
 
 class Damage(UsageCase):
@@ -524,6 +543,80 @@ class Privacy(UsageCase):
                 self.assertTrue(node is None or isinstance(node, (int, bool)), (path, node))
         check(cached)
 
+    def hostile_names(self):
+        """A transcript whose ids and model names are not what a response has: the marker in `$(...)`, with line breaks, 500 characters
+        long, and in a model name after its 64th character (what is cut off is not kept)."""
+        hostile_id = "msg_$(echo " + MARKER + ")\n`" + MARKER + "`" + "x" * 500
+        hostile_model = "y" * 70 + MARKER + "$(" + MARKER + ")\n" + "z" * 500
+        lines = []
+        for mid, model in ((hostile_id, MODEL), ("msg_ok", hostile_model), (hostile_id, hostile_model)):
+            lines.append(dumps({"type": "assistant", "isSidechain": False, "message": {
+                "id": mid, "model": model, "content": [{"type": "text", "text": "an invented reply"}], "usage": usage_of(3, 4, 5, 6)}}))
+        return "".join(lines)
+
+    def test_a_marker_in_a_message_id_or_a_model_name_is_not_kept_unless_it_is_a_name_or_an_id(self):
+        self.write(self.hostile_names())
+        self.write_agent(self.hostile_names())
+        self.session()
+        for _ in range(2):
+            done = self.run_usage()
+            self.assertEqual(done.returncode, 0)
+            self.assertNotIn(MARKER.encode(), done.stdout)
+            self.assertNotIn(MARKER.encode(), done.stderr)
+            self.assertNotIn(MARKER, self.all_state_text())
+        s = self.one(json.loads(done.stdout))
+        self.assertEqual(s["total_tokens"]["input"], 2 * 3 * 3)          # the three responses of each file were counted
+        self.assertLessEqual(len(s["model"]), 64)
+        for response in self.cache_doc()["m"]["st"]["t"], self.cache_doc()["a"]["agent-a1"]["st"]["t"]:
+            for name in response:
+                self.assertLessEqual(len(name), 64)
+        self.assertEqual(self.cache_doc()["m"]["st"]["last"]["id"], "")        # an id that is not a plain one is no id
+
+    def test_no_text_is_in_the_arguments_or_the_environment_of_the_programs_a_look_starts(self):
+        """Samples /proc/<pid>/cmdline and environ of every process below the look while it reads 60 MB of transcript that carries the marker."""
+        total = n = 0
+        with open(self.tpath(), "w", encoding="utf-8") as f:
+            while total < 60 * 1024 * 1024:
+                n += 1
+                chunk = reply(f"m{n}", i=1, o=1, r=1, w=1, text=MARKER * 30, blocks=3) + prompt(MARKER * 100) + tool_result(MARKER * 100)
+                f.write(chunk)
+                total += len(chunk.encode())
+        self.session()
+        proc = subprocess.Popen([str(STATUS), "usage"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env())
+        seen_programs = set()
+        sampled = 0
+
+        def children(pid, out):
+            try:
+                with open(f"/proc/{pid}/task/{pid}/children") as fh:
+                    kids = fh.read().split()
+            except OSError:
+                return
+            for kid in kids:
+                out.append(int(kid))
+                children(int(kid), out)
+
+        while proc.poll() is None:
+            pids = [proc.pid]
+            children(proc.pid, pids)
+            for pid in pids:
+                for name in ("cmdline", "environ"):
+                    try:
+                        with open(f"/proc/{pid}/{name}", "rb") as fh:
+                            data = fh.read()
+                    except OSError:
+                        continue
+                    sampled += 1
+                    self.assertNotIn(MARKER.encode(), data, f"{name} of process {pid}")
+                    if name == "cmdline":
+                        seen_programs.add(data.split(b"\0")[0].rsplit(b"/", 1)[-1])
+        out, err = proc.communicate()
+        self.assertEqual(proc.returncode, 0)
+        self.assertGreater(sampled, 20)
+        self.assertIn(b"jq", seen_programs, "the sampling did not catch jq at work: " + repr(seen_programs))
+        self.assertNotIn(MARKER.encode(), out + err)
+        self.assertEqual(self.one(json.loads(out))["total_tokens"]["input"], n)
+
     def test_the_session_file_is_all_that_is_read_besides_the_transcripts(self):
         # the hook's session file holds the detail line (a tool command); it is read for the numbers' sake and none of it is kept
         self.write(reply("m1", i=1))
@@ -576,6 +669,30 @@ class Switch(UsageCase):
         # and on again: the numbers are back, read from the start
         (self.state / "no-usage").unlink()
         self.assertEqual(self.one(self.look())["total_tokens"], split_tokens(i=1))
+
+    def test_the_sessions_poll_removes_the_cache_too_and_says_usage_is_off(self):
+        self.write(reply("m1", i=1))
+        self.session()
+        self.look()
+        self.assertTrue((self.cache / f"{SID}.json").exists())
+        sessions = lambda: json.loads(subprocess.run([str(STATUS), "sessions"], capture_output=True, env=self.env()).stdout)
+        self.assertIs(sessions()["usage"], True)
+        self.assertTrue(self.cache.exists())                            # on: it is left alone
+        (self.state / "no-usage").touch()
+        doc = sessions()
+        self.assertIs(doc["usage"], False)
+        self.assertFalse(self.cache.exists())
+        self.assertEqual([s["session_id"] for s in doc["sessions"]], [SID])      # the sessions themselves are as ever
+        self.assertTrue((self.sessions / f"{SID}.json").exists())
+
+    def test_the_sessions_poll_does_not_follow_a_link_where_the_cache_is(self):
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        (victim / f"{SID}.json").write_text("keep me")
+        self.cache.symlink_to(victim)
+        (self.state / "no-usage").touch()
+        subprocess.run([str(STATUS), "sessions"], capture_output=True, env=self.env())
+        self.assertEqual((victim / f"{SID}.json").read_text(), "keep me")
 
     def test_a_folder_or_a_link_in_the_place_of_the_cache_is_not_followed_when_it_is_cleared(self):
         victim = self.tmp / "victim"
@@ -631,6 +748,17 @@ class Cache(UsageCase):
         (self.cache / f"{SID}.json").symlink_to(victim)
         self.look()
         self.assertEqual(victim.read_text(), "keep me")
+
+    def test_a_link_to_a_folder_in_the_place_of_a_cache_file_is_replaced_and_not_followed(self):
+        self.write(reply("m1", i=1))
+        self.session()
+        self.cache.mkdir()
+        victim = self.tmp / "victim-folder"
+        victim.mkdir()
+        (self.cache / f"{SID}.json").symlink_to(victim, target_is_directory=True)
+        self.assertEqual(self.one(self.look())["total_tokens"]["input"], 1)
+        self.assertEqual(list(victim.iterdir()), [])
+        self.assertTrue((self.cache / f"{SID}.json").is_file() and not (self.cache / f"{SID}.json").is_symlink())
 
     def test_what_a_session_left_is_kept_for_a_day_and_then_goes(self):
         self.write(reply("m1", i=1))
@@ -836,8 +964,9 @@ class ShippedExample(UsageCase):
         table = json.loads(text)
         for name in table["models"]:
             self.assertTrue(name.startswith("example-model-"), name)
-        for word in ("claude", "anthropic", "opus", "sonnet", "haiku", "gpt", "gemini"):
-            self.assertNotIn(word, json.dumps(table["models"]).lower())
+        # (the words are written backwards so that this file names no real model either)
+        for word in ("edualc", "cipohtna", "supo", "tennos", "ukiah", "tpg", "inimeg"):
+            self.assertNotIn(word[::-1], json.dumps(table["models"]).lower())
         self.assertIn("Nothing here is a real price", text)
         shutil.copy(ROOT / "config" / "prices.example.json", self.config / "prices.json")
         self.write(reply("m1", model="example-model-large", i=1_000_000, o=1_000_000, r=1_000_000, w=1_000_000))
@@ -937,7 +1066,8 @@ class Usage(UsageCase):
         doc = json.loads(done.stdout)
         self.assertEqual(len(doc["sessions"]), 1)
         self.assertNotIn("usage", doc["sessions"][0])
-        self.assertEqual(set(doc), {"sessions", "quiet", "history", "most_urgent", "waiting"})
+        self.assertEqual(set(doc), {"sessions", "quiet", "history", "usage", "most_urgent", "waiting"})
+        self.assertIs(doc["usage"], True)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ EXAMPLE = json.loads((ROOT / "config" / "services.example.json").read_text())
 SID = "11111111-2222-4333-8444-555555555555"
 T0 = 1_000_000
 
-EMPTY = {"sessions": [], "quiet": False, "history": True, "most_urgent": None, "waiting": 0}
+EMPTY = {"sessions": [], "quiet": False, "history": True, "usage": True, "most_urgent": None, "waiting": 0}
 SESSION_KEYS = {
     "session_id", "cwd", "project", "state", "activity", "detail", "since", "turn_started",
     "subagents", "pid", "pid_start", "host", "konsole", "account",
@@ -139,7 +139,7 @@ class SessionDocument(StatusCase):
         self.assertEqual(self.doc("sessions"), EMPTY)  # no sessions folder yet
         self.sessions.mkdir()
         self.assertEqual(self.doc("sessions"), EMPTY)
-        self.assertEqual(list(self.doc("sessions")), ["sessions", "quiet", "history", "most_urgent", "waiting"])
+        self.assertEqual(list(self.doc("sessions")), ["sessions", "quiet", "history", "usage", "most_urgent", "waiting"])
 
     def test_a_session_keeps_the_file_and_gains_the_derived_keys(self):
         written = self.write_session(
@@ -1681,7 +1681,7 @@ class Overlay(StatusCase):
         corrected = self.status()
         self.assertEqual(corrected["sessions"][1]["inferred"], "approved")
         self.assertEqual(list(corrected), list(plain))
-        self.assertEqual(list(corrected), ["sessions", "quiet", "history", "most_urgent", "waiting"])
+        self.assertEqual(list(corrected), ["sessions", "quiet", "history", "usage", "most_urgent", "waiting"])
         self.assertIs(corrected["history"], True)
         (self.state / "no-history").write_text("")
         self.forget()
