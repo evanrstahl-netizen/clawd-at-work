@@ -76,7 +76,7 @@ export const sizes = {
   timelineMin: 3, // the narrowest a segment of that strip is drawn, so a short wait is still seen
   chip: 12,       // the chip in a name tag (the session's letter on its accent): a square, 1 px inside the tag
   rowChip: 16,    // the same chip in a session row
-  colAgents: 64,  // a row's "3 agents": its own column, so it is at the same x in every row
+  colAgents: 56,  // a row's "3 agents": its own column, so it is at the same x in every row
   colAgentTag: 28,   // the columns of an agent line of an opened row: the tag (a1), the type
   colAgentType: 64,
   styleMenu: 400, // the Office style menu's width
@@ -87,6 +87,8 @@ export const sizes = {
   colProject: 150,
   colAccount: 70,
   colState: 72,   // a session row's state and age
+  colContext: 64, // a session row's context meter ("62% ctx" over a thin bar), between the detail and the state
+  meter: 3,       // the height of that bar
   colTotal: 90,   // a Recently finished row's "25 m in all"
   colEnded: 130,  // and its "ended 2 h 5 m ago"
 };
@@ -121,4 +123,11 @@ export const gaps = {
   medium: 8,      // between buttons
   large: 12,      // between the parts of a row, between the blocks of the popup, a row's side padding
   card: 16,       // the card's padding
+};
+
+// The share of the context window (in whole percent) above which a session row's context meter turns to the waiting colour and to
+// the error colour.
+export const thresholds = {
+  contextWarn: 80,
+  contextError: 95,
 };

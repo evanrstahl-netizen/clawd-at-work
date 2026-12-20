@@ -5,10 +5,11 @@
 #   clawd-status services [--gpu] the services of services.json and (with --gpu) the GPU
 #   clawd-status history [--since <epoch>] [<session_id>]
 #                                 the timelines of the live sessions and the sessions that ended in the last 24 h
+#   clawd-status usage            the token and context numbers of the live sessions, and the totals for each account
 #
 # sessions: reads $CLAWD_STATE_DIR/sessions/*.json (default state dir: ~/.local/state/clawd-panel), which
 # clawd-hook writes, and prints
-#   {"sessions": [<the file, with state, station, rank, age_s and agents>], "quiet": bool, "history": bool,
+#   {"sessions": [<the file, with state, station, rank, age_s and agents>], "quiet": bool, "history": bool, "usage": bool,
 #    "most_urgent": state|null, "waiting": int}
 # sorted by rank (waiting 5, error 4, working 3, done 2, ready 1, idle 0), then by `since` (the session that has been
 # in its state longest first), then by id. A `done` session whose `since` is 600 s or more old is shown as `idle`.
@@ -24,7 +25,9 @@
 # It runs every second, so in the steady state it starts jq and nothing else (stat and rm only when something is
 # pruned): the files are read with builtins and the process check reads /proc with a builtin too.
 # `quiet` is whether $CLAWD_STATE_DIR/quiet exists; `history` is false while $CLAWD_STATE_DIR/no-history exists (the widget
-# keeps room for the history only while it is true, so it knows before it has ever asked for one).
+# keeps room for the history only while it is true, so it knows before it has ever asked for one); `usage` is false while
+# $CLAWD_STATE_DIR/no-usage exists (the meters and the totals line are there from the first frame or never), and that file also makes
+# this command delete the cache folder $CLAWD_STATE_DIR/usage, the one cost being a test for the folder.
 # A pruned session that has a history file (see below) and no `ended` line at its end gets one, with "lost": true: the hook
 # would have written it at SessionEnd, so a session that died without one shows as ended, not as running for ever. That costs
 # one more jq call, only when such a session is pruned. That is the one time `sessions` touches a history file: it reads the
@@ -55,6 +58,15 @@
 # the session's lock, which the hook holds while it appends; a trim that cannot get it waits 2 s and gives up until next
 # time); an empty file that no session owns goes, and so does a `.<session id>.<pid>.tmp` left by an interrupted trim once it
 # is more than a minute old. Lines that do not parse, or have no usable time and state, are skipped. It always exits 0 and prints one line.
+#
+# usage: {"enabled": bool, "now": int, "priced": bool, ["currency": "$",] "sessions": [{session_id, account: {label, color}, [model,]
+#         [context_tokens, context_limit,] tokens, total_tokens: {input, output, cache_read, cache_write}, agent_tokens,
+#         [cost_estimate,] complete}], "accounts": [{label, color, sessions, tokens, total_tokens, [cost_estimate, cost_sessions,]
+#         [ended: {sessions, tokens[, cost_estimate]}]}]}. Read from each live session's transcript, which the hook recorded the path of
+# (`usage.transcript` in the session file), by one streaming pass that keeps numbers only, incrementally (a cache in
+# $CLAWD_STATE_DIR/usage); the widget calls it when the popup opens and every 15 s while it is open, never while it is closed.
+# A file named $CLAWD_STATE_DIR/no-usage turns it off: {"enabled": false, ...}, and nothing is opened. The code is at the end of this
+# file, with the full description; the fields are in docs/INTERNALS.md.
 #
 # The overlay: the hook only sees events, and two things fire none, so the state it wrote can be wrong. This script
 # checks the session's Claude Code process (the children of its pid, and when the hook last wrote the file) and reports
@@ -107,14 +119,15 @@
 #
 # Other variables: CLAWD_NOW (epoch seconds; tests only, replaces the clock), CLAWD_PROC_DIR (tests only, replaces /proc: a
 # folder with `uptime` and, per process, `stat`, `comm`, `cmdline` and `task/<tid>/children`), CLAWD_COMMAND_TIMEOUT (see above),
-# and for history CLAWD_HISTORY_TTL, CLAWD_HISTORY_MAX_LINES and CLAWD_HISTORY_MAX_SEGMENTS (see above; tests only).
+# and for history CLAWD_HISTORY_TTL, CLAWD_HISTORY_MAX_LINES and CLAWD_HISTORY_MAX_SEGMENTS (see above; tests only), and for usage
+# CLAWD_USAGE_TTL, CLAWD_USAGE_MAX_SCAN and CLAWD_USAGE_MAX_AGENTS (see the end of this file; tests only).
 
 # fd 3 keeps the real stderr for usage errors; everything else stays silent (the widget reads stdout only)
 exec 3>&2 2>/dev/null
 umask 077
 
 usage() {
-    echo 'usage: clawd-status sessions | clawd-status services [--gpu] | clawd-status history [--since <epoch>] [<session_id>]' >&3
+    echo 'usage: clawd-status sessions | clawd-status services [--gpu] | clawd-status history [--since <epoch>] [<session_id>] | clawd-status usage' >&3
     exit 2
 }
 
@@ -127,6 +140,33 @@ quiet=false
 [[ -e $state_dir/quiet ]] && quiet=true
 history_on=true
 [[ -e $state_dir/no-history ]] && history_on=false
+usage_on=true
+[[ -e $state_dir/no-usage ]] && usage_on=false
+
+# usage_ends_a_line <file> <offset>: whether the byte before <offset> is a newline (where a look stops, it always is)
+usage_ends_a_line() {
+    local n
+    n=$(tail -c +"$2" -- "$1" | head -c 1 | wc -l)
+    [[ $n == 1 ]]
+}
+
+# usage_forget: while the file no-usage exists, what a look kept goes: the cache files (<session id>.json, and a temporary file left
+# by a look that was killed), and the folder if it is then empty. A link or a folder in their place is left alone. Nothing is opened
+# for reading.
+usage_forget() {
+    local f
+    local -a gone=()
+    [[ -d $usage_dir && ! -L $usage_dir ]] || return 0
+    shopt -s nullglob
+    for f in "$usage_dir"/*.json "$usage_dir"/.*.tmp; do
+        [[ -f $f && ! -L $f ]] && gone+=("$f")
+    done
+    (( ${#gone[@]} )) && rm -f -- "${gone[@]}"
+    rmdir -- "$usage_dir" 2> /dev/null
+    return 0
+}
+
+usage_dir=$state_dir/usage
 
 # a session id as the hook writes it: it is the file's name, so nothing else is ever opened or deleted
 sid_re='^[A-Za-z0-9_-]{1,128}$'
@@ -431,10 +471,11 @@ def corrected($r; $since; $extra):
       elif $p[0] == "stale" then $r + {stale: true, stale_s: ($p[1] | tonumber)}
       else $r end ]
 | sort_by([-.rank, .since, .session_id]) as $s
-| {sessions: $s, quiet: $quiet, history: $history, most_urgent: ($s[0].state // null), waiting: ([$s[] | select(.state == "waiting")] | length)}
+| {sessions: $s, quiet: $quiet, history: $history, usage: $usage, most_urgent: ($s[0].state // null), waiting: ([$s[] | select(.state == "waiting")] | length)}
 JQ
 
 cmd_sessions() {
+    [[ $usage_on == false && -d $usage_dir ]] && usage_forget      # no-usage: what a look kept goes (one test when there is nothing to do)
     local dir=$state_dir/sessions
     local -a args=()
     local f name content
@@ -498,8 +539,8 @@ $ARGS.positional as $p
         probe: $probe, cut: (if $probe == "approve" and cut($d) then "1" else "0" end),
         cmd: (if $probe == "approve" then command($d) else "" end),
         second: ($d.since | second), turn: ($d.turn_started | second),
-        rec: ($d + {state: $state, agents: $agents, station: station($state; {activity: $d.activity, agents: $agents}),
-                    rank: rank[$state], age_s: $age}) } ]
+        rec: ($d | del(.usage)) + {state: $state, agents: $agents, station: station($state; {activity: $d.activity, agents: $agents}),
+                    rank: rank[$state], age_s: $age} } ]
 | sort_by([-.rec.rank, .since, .sid])
 | .[]
 | [.sid, .pid, .start, .state, .probe, .cut, .cmd, .second, .turn, (.rec | tojson)]
@@ -607,7 +648,7 @@ JQ
             for key in "${!patch[@]}"; do
                 patches+=${patches:+,}\"$key\":\"${patch[$key]}\"
             done
-            if doc=$(printf '[%s]' "$live" | jq -c --argjson quiet "$quiet" --argjson history "$history_on" --argjson now "$now" \
+            if doc=$(printf '[%s]' "$live" | jq -c --argjson quiet "$quiet" --argjson history "$history_on" --argjson usage "$usage_on" --argjson now "$now" \
                     --argjson patch "{$patches}" "$jq_common"$'\n'"$jq_overlay") && [[ -n $doc ]]; then
                 printf '%s\n' "$doc"
                 return 0
@@ -615,7 +656,7 @@ JQ
         fi
     fi
 
-    printf '{"sessions":[%s],"quiet":%s,"history":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$history_on" "$first" "$nwait"
+    printf '{"sessions":[%s],"quiet":%s,"history":%s,"usage":%s,"most_urgent":%s,"waiting":%d}\n' "$live" "$quiet" "$history_on" "$usage_on" "$first" "$nwait"
 }
 
 # one probe, cut off after $1 seconds (and killed 1 s later if it ignores that); no stdin
@@ -953,6 +994,7 @@ case $1 in
     sessions) (( $# == 1 )) || usage; cmd_sessions; exit ;;
     services) shift; cmd_services "$@"; exit ;;
     history) shift ;;   # on to the code below, which nothing else ever reads: bash parses a script as it runs it
+    usage) shift; (( $# == 0 )) || usage; mode=usage ;;   # the same: the code below, after the history's
     *) usage ;;
 esac
 
@@ -1188,4 +1230,464 @@ JQ
     fi
 }
 
-cmd_history "$@"
+# `history` ends here; `usage` goes on below (bash parses a script as it runs it, so a history look never parses the usage code)
+[[ ${mode-} == usage ]] || { cmd_history "$@"; exit; }
+
+# ---------------------------------------------------------------------------------------------------------------------
+# usage: the token and context numbers of the live sessions (docs/INTERNALS.md, "Tokens and context")
+# ---------------------------------------------------------------------------------------------------------------------
+# `clawd-status usage` prints one line, {"enabled", "now", "priced", ["currency",] "sessions": [...], "accounts": [...]} (the fields are
+# in docs/INTERNALS.md). The numbers come from the transcript of each live session (the path is the session file's `usage.transcript`,
+# which clawd-hook copies from the payload) and nothing else: the transcript is the one file that holds them (the hook payloads carry
+# the model and the context window's size, not what is used; they are recorded by the hook, which is how the limit is known).
+#
+# What is read, and what is not. A transcript is the file with the whole conversation in it. This script never holds any of it: it
+# starts `tail | head | grep | jq` and reads back one line of numbers. `grep -F` lets through the lines that contain `"type":"assistant"` or
+# `"subtype":"compact_boundary"` (answers, compactions, and any line that merely contains one of the strings in nested JSON); every other
+# line is never parsed. jq parses each line that gets through completely, in memory (the text, thinking and tool inputs of an answer
+# included), holds it as one variable until the next line, and keeps only `message.id` (a plain id of up to 64 characters, else none),
+# `message.model` (64 characters, a plain name), `isSidechain` and the four token counts of `message.usage` (input_tokens, output_tokens,
+# cache_read_input_tokens, cache_creation_input_tokens); from a compaction only that one happened. It prints a state of numbers, model
+# names and one opaque response id. Nothing else of any line reaches a variable of this script, an output, a log or a file. The session
+# file is read for its pid, its account and its `usage` record (the transcript's path, the model and the window), prices.json for its
+# prices and limits; the detail line and the rest of the session file are parsed along with them and used for nothing.
+#
+# The cache, $state_dir/usage/<session id>.json (folder 0700, files 0600, written through a temporary file and mv): for the transcript
+# and for each subagent transcript, how far it was read (`off`, always the end of a whole line), its inode (a replaced file is read again
+# from its start), and the state of the numbers up to there: the totals for each model, the last response (its id lets the next look
+# count a response once when its lines are split over two looks, and its size is the context), the context after the last compaction
+# and the model of the last response. A look parses only what was appended since. A cache is kept for a day after its session went
+# (CLAWD_USAGE_TTL, seconds), so that the totals of the sessions that ended today can be added up; it is deleted when the file
+# $state_dir/no-usage exists, which also keeps this command from opening anything: the answer is {"enabled": false, ...}.
+#
+# One look reads at most CLAWD_USAGE_MAX_SCAN bytes (default 128 MiB) in all, cut at a newline; a transcript that is longer is read in
+# steps over the next looks, and the session says `complete: false` until it has been read to its end. One line that is longer than
+# the budget is read whole, to its own newline and no further, so the budget is exceeded by that line only. At most CLAWD_USAGE_MAX_AGENTS (default 512)
+# subagent transcripts of a session are looked at.
+#
+# The two jq programs share these definitions.
+read -r -d '' jq_usage_common <<'JQ'
+def plain($max): if type == "string"
+  then (.[0:400] | gsub("[\\p{C}\\p{Z}]+"; " ") | sub("^ "; "") | sub(" $"; "") | if length > $max then .[0:$max - 1] + "…" else . end)
+  else "" end;
+def whole($lo; $hi): if type == "number" and . >= $lo and . <= $hi then floor else null end;
+def count: if type == "number" and . >= 0 and . <= 1e15 then floor else 0 end;
+def acct: if type == "object" and (.label | type) == "string" and (.color | type) == "string" and (.color | test("^#[0-9a-fA-F]{6}$"))
+          then {label: ((.label | plain(40)) | if . == "" then "Other" else . end), color: .color}
+          else {label: "Other", color: "#c8ced4"} end;
+def mname: if type == "string" then (.[0:64] | gsub("[^A-Za-z0-9._:/@+\\[\\]-]"; "") | if . == "" then "unknown" else . end) else "unknown" end;
+def base: sub("\\[[^\\]]*\\]$"; "");
+def zero: {i: 0, o: 0, r: 0, w: 0};
+def plus($a; $b): {i: ($a.i + $b.i), o: ($a.o + $b.o), r: ($a.r + $b.r), w: ($a.w + $b.w)};
+def ints: if type == "object" then {i: (.i | count), o: (.o | count), r: (.r | count), w: (.w | count)} else zero end;
+def price: if type == "number" and . >= 0 and . <= 1e6 then . else null end;
+# the price table of prices.json: {models: {name: {p: {i, o, r, w} | null, limit: n | null}}, currency}
+def table($text):
+  (try ($text | fromjson) catch null) as $j
+  | if ($j | type) == "object" and ($j.models | type) == "object" then
+      {models: ([$j.models | to_entries | .[0:256][] | select(.value | type == "object")
+                 | .value as $v
+                 | ([$v.input, $v.output, $v.cache_read, $v.cache_write] | map(price)) as $p
+                 | {key: (.key | mname | base),
+                    value: {p: (if ($p | all(. != null)) then {i: $p[0], o: $p[1], r: $p[2], w: $p[3]} else null end),
+                            limit: ($v.context_limit | whole(1; 1e9))}}] | from_entries),
+       currency: (($j.currency | if type == "string" then plain(3) else "" end) | if . == "" then "$" else . end)}
+    else {models: {}, currency: "$"} end;
+def priced($tab): $tab.models | any(.[]; .p != null);
+# the models' totals of one or more {model: {i, o, r, w}} maps, and all the models' together
+def merge($maps): reduce ($maps[] | to_entries[]) as $e ({}; .[$e.key] = plus(.[$e.key] // zero; $e.value));
+def alltoks($t): reduce ($t | to_entries[]) as $e (zero; plus(.; $e.value));
+def tsplit($z): {input: $z.i, output: $z.o, cache_read: $z.r, cache_write: $z.w};
+def fresh($z): $z.i + $z.o + $z.w;      # the headline number: input, output and cache writes (cache reads re-read the context)
+# the estimate: tokens times the model's price per million, null unless every model that was used has a full price
+def cost($t; $tab):
+  [$t | to_entries[] | select(.value.i + .value.o + .value.r + .value.w > 0)] as $used
+  | if ($used | length) == 0 then null
+    else ([$used[] | ($tab.models[(.key | base)].p) as $p
+           | if $p == null then null else (.value.i * $p.i + .value.o * $p.o + .value.r * $p.r + .value.w * $p.w) / 1e6 end]) as $parts
+         | if ($parts | any(. == null)) then null else ($parts | add | . * 1e6 | round / 1e6) end end;
+JQ
+
+# One scan: the state after the lines that follow, from the state before. The input is the lines of one transcript that hold an
+# assistant response or a compaction (grep did that); a line that does not parse is skipped. $agent says that the file is a
+# subagent's (every line of it is a subagent's, and no compaction of its own concerns the context).
+read -r -d '' jq_usage_scan <<'JQ'
+def count: if type == "number" and . >= 0 and . <= 1e15 then floor else 0 end;
+def mname: if type == "string" then (.[0:64] | gsub("[^A-Za-z0-9._:/@+\\[\\]-]"; "") | if . == "" then "unknown" else . end) else "unknown" end;
+def msgid: if type == "string" and test("^[A-Za-z0-9_-]{1,64}$") then . else "" end;
+def nonneg: if . < 0 then 0 else . end;
+reduce (inputs | fromjson? | select(type == "object")) as $l ($st;
+  if $l.type == "system" then (if $l.subtype == "compact_boundary" and ($agent | not) then .ctx = null else . end)
+  elif $l.type == "assistant" and ($agent or $l.isSidechain != true) and ($l.message | type) == "object"
+       and ($l.message.usage | type) == "object" and $l.message.model != "<synthetic>" then
+    . as $s
+    | $l.message.usage as $u
+    | ($l.message.model | mname) as $name
+    | (if ($s.t | has($name)) or ($s.t | length) < 16 then $name else "other" end) as $m
+    | {id: ($l.message.id | msgid), m: $m, i: ($u.input_tokens | count), o: ($u.output_tokens | count),
+       r: ($u.cache_read_input_tokens | count), w: ($u.cache_creation_input_tokens | count)} as $r
+    # a response is written once for each of its content blocks, each with the same usage: the line that repeats the id of the last
+    # one takes its place
+    | (if $s.last != null and $r.id != "" and $s.last.id == $r.id
+       then ($s.t[$s.last.m] // {i: 0, o: 0, r: 0, w: 0}) as $was
+            | .t[$s.last.m] = {i: ($was.i - $s.last.i | nonneg), o: ($was.o - $s.last.o | nonneg),
+                               r: ($was.r - $s.last.r | nonneg), w: ($was.w - $s.last.w | nonneg)}
+       else . end)
+    | .t[$m] = {i: ((.t[$m].i // 0) + $r.i), o: ((.t[$m].o // 0) + $r.o), r: ((.t[$m].r // 0) + $r.r), w: ((.t[$m].w // 0) + $r.w)}
+    | .last = $r
+    | if ($agent | not) and ($r.i + $r.o + $r.r + $r.w) > 0 then .model = $m else . end
+    | if ($agent | not) and ($r.i + $r.r + $r.w) > 0 then .ctx = {tokens: ($r.i + $r.r + $r.w), m: $m} else . end
+  else . end)
+JQ
+
+# The first jq call of a look. stdin: a line `L<TAB>name<TAB>session file` for each live session file and `C<TAB>name<TAB>cache file` for
+# each cache file. Prints one line for each fact the shell needs, a letter, a tab and tab-separated fields:
+#   S sid, transcript path, {account, model, limit}, seconds since the cache was written (-1: no cache)   a session to look at
+#   F sid, key (main or the subagent file's name), inode, offset, state                                      where its cache says it read to
+#   E {account, total_tokens, tokens, cost}                                                                  a cache of a session that is gone
+#   X name                                                                                                   a cache to delete (expired or damaged)
+read -r -d '' jq_usage_plan <<'JQ'
+def sidok: type == "string" and test("^[A-Za-z0-9_-]{1,128}$");
+# a transcript's path: absolute, in plain characters, no `..`, ends in .jsonl
+def tpath: type == "string" and length >= 8 and length <= 1024 and startswith("/") and endswith(".jsonl")
+           and (test("\\p{Cc}") | not) and (split("/") | all(. != ".."));
+def lastrec: if type == "object" then {id: (.id | if type == "string" and test("^[A-Za-z0-9_-]{1,64}$") then . else "" end), m: (.m | mname),
+                                       i: (.i | count), o: (.o | count), r: (.r | count), w: (.w | count)} else null end;
+def ctxrec: if type == "object" and (.tokens | whole(1; 1e15)) != null then {tokens: (.tokens | floor), m: (.m | mname)} else null end;
+def state: if type == "object" and (.t | type) == "object"
+           then {t: ([.t | to_entries | .[0:17][] | {key: (.key | mname), value: (.value | ints)}] | from_entries),
+                 last: (.last | lastrec), ctx: (.ctx | ctxrec), model: (.model | if type == "string" then mname else null end)}
+           else null end;
+def cursor: if type == "object" and (.ino | whole(0; 1e18)) != null and (.off | whole(0; 1e15)) != null and (.st | state) != null
+            then {ino: (.ino | floor), off: (.off | floor), st: (.st | state)} else null end;
+def stem: type == "string" and test("^agent-[A-Za-z0-9_-]{1,120}$");
+def cache: if type == "object" and .v == 1 and (.t | whole(0; 1e12)) != null and (.m | cursor) != null
+           then {t: (.t | floor), account: (.account | acct), m: (.m | cursor),
+                 a: ([(.a | if type == "object" then to_entries else [] end) | .[0:512][] | select(.key | stem) | {key, value: (.value | cursor)}
+                      | select(.value != null)] | from_entries)}
+           else null end;
+[inputs | split("\t") | select(length == 3) | {k: .[0], name: .[1], doc: (.[2] | try fromjson catch null)}] as $rows
+| table($prices) as $tab
+| ([$rows[] | select(.k == "L" and (.name | sidok)) | .name]) as $alive
+| ([$rows[] | select(.k == "C" and (.name | sidok)) | {key: .name, value: (.doc | cache)}] | from_entries) as $caches
+| (
+    # the live sessions that have a transcript to look at
+    ( $rows[] | select(.k == "L" and (.name | sidok) and (.doc | type) == "object" and .doc.session_id == .name
+                       and (.doc.usage | type) == "object" and (.doc.usage.transcript | tpath))
+      | .name as $sid | .doc as $d | $caches[$sid] as $c
+      | ["S", $sid, $d.usage.transcript,
+         ({account: ($d.account | acct), model: ($d.usage.model | if type == "string" and length > 0 then mname else null end),
+           limit: ($d.usage.context_limit | whole(1; 1e9))} | tojson),
+         (if $c == null then -1 else ([$now - $c.t, 0] | max) end)] | join("\t"),
+      ( $c | select(. != null) | (["F", $sid, "main", .m.ino, .m.off, (.m.st | tojson)] | join("\t")),
+        (.a | to_entries[] | ["F", $sid, .key, .value.ino, .value.off, (.value.st | tojson)] | join("\t")) ) ),
+    # the caches of sessions that are gone: still wanted for the day they were written in, or not
+    ( $caches | to_entries[] | select(.key as $k | $alive | index($k) | not)
+      | if .value == null or ($now - .value.t) > $ttl then "X\t" + .key
+        else .value as $c
+             | alltoks(merge([$c.m.st.t] + [$c.a[].st.t])) as $z
+             | merge([$c.m.st.t] + [$c.a[].st.t]) as $t
+             | ["E", ({account: $c.account, total_tokens: tsplit($z), tokens: fresh($z), cost: cost($t; $tab)} | tojson)] | join("\t") end )
+  )
+JQ
+
+# The last jq call of a look. stdin: {sessions: [{sid, src, age}], files: [{sid, k, ino, off, st, scanned, behind}], cut: [sid],
+# ended: [E records]}. Prints the answer, then a line `W<TAB>sid<TAB>cache` for each cache to write.
+read -r -d '' jq_usage_answer <<'JQ'
+table($prices) as $tab
+| input as $in
+| ($in.files | group_by(.sid) | map({key: .[0].sid, value: .}) | from_entries) as $byid
+| [ $in.sessions[] | . as $s | ($byid[$s.sid] // []) as $files
+    | ($files | map(select(.k == "main")) | .[0]) as $main
+    | ($files | map(select(.k != "main"))) as $ags
+    | select($main != null or ($ags | length) > 0)
+    | ($main.st // null) as $mst
+    | merge([($mst.t // {})] + [$ags[].st.t]) as $t
+    | alltoks($t) as $z
+    | alltoks(merge([$ags[].st.t])) as $az
+    | ($mst.model // $s.src.model) as $lm
+    # the window: the payload's (the hook recorded it with its model), when that is the model that answered last; else the user's
+    | (if $lm == null then null
+       elif $s.src.model != null and ($s.src.model | base) == ($lm | base) and $s.src.limit != null then $s.src.limit
+       else $tab.models[($lm | base)].limit end) as $limit
+    | cost($t; $tab) as $cost
+    | {sid: $s.sid, account: $s.src.account, z: $z, cost: $cost, main: $main, files: $files, age: $s.age,
+       scanned: ($files | any(.scanned)),
+       out: ({session_id: $s.sid, account: $s.src.account}
+             + (if $lm != null then {model: $lm} else {} end)
+             + (if $mst.ctx != null then {context_tokens: $mst.ctx.tokens} else {} end)
+             + (if $limit != null then {context_limit: $limit} else {} end)
+             + {tokens: fresh($z), total_tokens: tsplit($z), agent_tokens: fresh($az)}
+             + (if $cost != null then {cost_estimate: $cost} else {} end)
+             + {complete: (($files | all(.behind | not)) and (($in.cut | index($s.sid)) == null))})} ] as $live
+| ( $live | group_by(.account.label)
+    | map(. as $g | {label: $g[0].account.label, color: $g[0].account.color, sessions: length, tokens: ([$g[].out.tokens] | add),
+                     z: (reduce $g[].z as $x (zero; plus(.; $x))), costs: [$g[].cost | select(. != null)]}) ) as $liveacc
+| ( $in.ended | group_by(.account.label)
+    | map(. as $g | {label: $g[0].account.label, color: $g[0].account.color,
+                     ended: ({sessions: length, tokens: ([$g[].tokens] | add)}
+                             + ([$g[].cost | select(. != null)] as $cs | if ($cs | length) > 0 then {cost_estimate: ($cs | add)} else {} end))}) ) as $endacc
+| ( [ (([$liveacc[].label] + [$endacc[].label]) | unique)[] | . as $label
+      | ($liveacc | map(select(.label == $label)) | .[0]) as $l
+      | ($endacc | map(select(.label == $label)) | .[0]) as $e
+      | {label: $label, color: ($l.color // $e.color), sessions: ($l.sessions // 0), tokens: ($l.tokens // 0),
+         total_tokens: tsplit($l.z // zero)}
+        + (if ($l.costs // []) | length > 0 then {cost_estimate: ($l.costs | add | . * 1e6 | round / 1e6), cost_sessions: ($l.costs | length)} else {} end)
+        + (if $e != null then {ended: $e.ended} else {} end) ]
+    | sort_by([-.tokens, .label]) ) as $accounts
+| ( {enabled: true, now: $now, priced: priced($tab)} + (if priced($tab) then {currency: $tab.currency} else {} end)
+    + {sessions: ($live | map(.out) | sort_by(.session_id)), accounts: $accounts} | tojson ),
+  ( $live[] | select((.scanned or .age < 0 or .age > 300) and .main != null)
+    | "W\t" + .sid + "\t" + ({v: 1, t: $now, account: .account,
+                              m: (.main | {ino, off, st}),
+                              a: (.files | map(select(.k != "main")) | map({key: .k, value: {ino, off, st}}) | from_entries)} | tojson) )
+JQ
+
+
+# A transcript is read from <from> (a byte offset) to <to> and not further, whatever is being appended meanwhile: the lines that hold
+# a response or a compaction go to jq, which prints the state after them (see jq_usage_scan).
+usage_scan() {   # <file> <from> <to> <state> <agent: true|false>
+    local -a ps
+    tail -c +$(($2 + 1)) -- "$1" | head -c $(($3 - $2)) \
+        | grep -a -F -e '"type":"assistant"' -e '"subtype":"compact_boundary"' \
+        | jq -c -nR --argjson st "$4" --argjson agent "$5" "$jq_usage_scan"
+    ps=("${PIPESTATUS[@]}")
+    # tail may be cut off by head (141) and grep may find nothing (1); a file that could not be read, or a jq that failed, is no scan
+    (( (ps[0] == 0 || ps[0] == 141) && ps[1] == 0 && ps[2] <= 1 && ps[3] == 0 ))
+}
+
+# usage_end <file> <from> <to>: sets REPLY to the offset just after the last newline in bytes [from, to), or to <from> when there is
+# none. What follows it is a line that is still being written (or one that the budget cut): it is read by the next look.
+usage_end() {
+    local n
+    REPLY=$2
+    (( $3 > $2 )) || return 0
+    n=$(tail -c +"$3" -- "$1" | head -c 1 | wc -l)           # is the last byte a newline?
+    if [[ $n == 1 ]]; then REPLY=$3; return 0; fi
+    n=$(tail -c +$(($2 + 1)) -- "$1" | head -c $(($3 - $2)) | tail -n 1 | wc -c)   # the bytes of the line that has no end yet
+    [[ $n =~ ^[0-9]+$ ]] && (( n < $3 - $2 )) && REPLY=$(( $3 - n ))
+    return 0
+}
+
+
+cmd_usage() {
+    if [[ -e $state_dir/no-usage ]]; then
+        usage_forget
+        printf '{"enabled":false,"now":%d,"priced":false,"sessions":[],"accounts":[]}\n' "$now"
+        return 0
+    fi
+    local ttl=${CLAWD_USAGE_TTL:-86400} budget=${CLAWD_USAGE_MAX_SCAN:-134217728} max_agents=${CLAWD_USAGE_MAX_AGENTS:-512}
+    [[ $ttl =~ ^[0-9]{1,9}$ ]] || ttl=86400
+    [[ $budget =~ ^[0-9]{1,12}$ ]] || budget=134217728
+    [[ $max_agents =~ ^[0-9]{1,6}$ ]] || max_agents=512
+    ttl=$((10#$ttl)) budget=$((10#$budget)) max_agents=$((10#$max_agents))
+    (( budget >= 1 )) || budget=134217728
+    local empty='{"enabled":true,"now":'$now',"priced":false,"sessions":[],"accounts":[]}'
+
+    # the prices and limits of the user, when there is a file of them and it is not big
+    local prices= pricefile=${CLAWD_CONFIG_DIR:-$HOME/.config/clawd-panel}/prices.json
+    if [[ -f $pricefile && ! -L $pricefile ]]; then
+        IFS= read -r -N 65537 prices < "$pricefile"
+        (( ${#prices} <= 65536 )) || prices=
+    fi
+
+    shopt -s nullglob
+    local f name content pid start stat tab=$'\t' nl=$'\n'
+    local -a lines=() fields=()
+    # the live sessions' files (a process that is gone is not live: its session file is deleted by `sessions`), and the cache files
+    for f in "$state_dir/sessions"/*.json; do
+        name=${f##*/}
+        name=${name%.json}
+        [[ $name =~ $sid_re && -f $f && ! -L $f ]] || continue
+        content=
+        IFS= read -r -N 65536 content < "$f"
+        content=${content%"$nl"}
+        [[ $content == *"$tab"* || $content == *"$nl"* ]] && continue
+        [[ $content =~ \"pid\":[[:space:]]*([0-9]{1,10}) ]] || continue
+        pid=$((10#${BASH_REMATCH[1]}))
+        start=-
+        [[ $content =~ \"pid_start\":[[:space:]]*\"([0-9]+)\" ]] && start=${BASH_REMATCH[1]}
+        stat=
+        if read -r stat < "$proc/$pid/stat"; then
+            read -r -a fields <<< "${stat##*) }"                  # the fields after the name, which may hold anything: the 20th is field 22
+            [[ $start == - || ${fields[19]-} == "$start" ]] || stat=
+        fi
+        [[ -n $stat ]] && lines+=("L$tab$name$tab$content")
+    done
+    if [[ -d $usage_dir && ! -L $usage_dir ]]; then
+        for f in "$usage_dir"/*.json; do
+            name=${f##*/}
+            name=${name%.json}
+            [[ $name =~ $sid_re && -f $f && ! -L $f ]] || continue
+            content=
+            IFS= read -r -N 262144 content < "$f"
+            content=${content%"$nl"}
+            [[ $content == *"$tab"* || $content == *"$nl"* ]] && content=
+            lines+=("C$tab$name$tab$content")
+        done
+    fi
+
+    local plan
+    plan=$(printf '%s\n' "${lines[@]}" | jq -nrR --argjson now "$now" --argjson ttl "$ttl" --arg prices "$prices" \
+               "$jq_usage_common"$'\n'"$jq_usage_plan") || { printf '%s\n' "$empty"; return 0; }
+
+    # what the plan says: the sessions, where each cache read to, the caches of sessions that are gone, the caches to delete
+    local -a s_sid=() s_tp=() s_src=() s_age=() deletes=()
+    local -A f_ino=() f_off=() f_st=()
+    local ended= line kind rest sid key ino off st src age
+    while IFS= read -r line; do
+        kind=${line:0:1}
+        rest=${line:2}
+        case $kind in
+            S) IFS=$'\t' read -r sid key src age <<< "$rest"
+               s_sid+=("$sid") s_tp+=("$key") s_src+=("$src") s_age+=("$age") ;;
+            F) IFS=$'\t' read -r sid key ino off st <<< "$rest"
+               f_ino[$sid/$key]=$ino f_off[$sid/$key]=$off f_st[$sid/$key]=$st ;;
+            E) ended+=${ended:+,}$rest ;;
+            X) [[ $rest =~ $sid_re ]] && deletes+=("$usage_dir/$rest.json") ;;
+        esac
+    done <<< "$plan"
+
+    # the transcripts of those sessions: the lead's, and the subagents' that are in the folder beside it
+    local -a paths=() p_sid=() p_key=() cut=()
+    local i tp adir af stem n
+    for i in "${!s_sid[@]}"; do
+        tp=${s_tp[i]}
+        paths+=("$tp") p_sid+=("${s_sid[i]}") p_key+=(main)
+        adir=${tp%.jsonl}/subagents
+        n=0
+        for af in "$adir"/agent-*.jsonl; do
+            stem=${af##*/}
+            stem=${stem%.jsonl}
+            [[ $stem =~ ^agent-[A-Za-z0-9_-]{1,120}$ ]] || continue
+            if (( n >= max_agents )); then cut+=("\"${s_sid[i]}\""); break; fi
+            (( n++ ))
+            paths+=("$af") p_sid+=("${s_sid[i]}") p_key+=("$stem")
+        done
+    done
+    local -A info=()
+    local ty uid size path
+    if (( ${#paths[@]} )); then
+        while IFS='|' read -r ty uid ino size path; do
+            info[$path]="$ty|$uid|$ino|$size"
+        done < <(stat -c '%F|%u|%i|%s|%n' -- "${paths[@]}" 2> /dev/null)
+    fi
+
+    # for each of them: nothing to do, or read what was appended (at most what is left of the budget)
+    local files= usable start_at to end new scanned behind agent id n
+    local -A seen=()
+    local zero='{"t":{},"last":null,"ctx":null,"model":null}'
+    for i in "${!paths[@]}"; do
+        sid=${p_sid[i]} key=${p_key[i]} path=${paths[i]} id=${p_sid[i]}/${p_key[i]}
+        seen[$id]=1
+        usable=false
+        if [[ -n ${info[$path]-} ]]; then
+            IFS='|' read -r ty uid ino size <<< "${info[$path]}"
+            [[ $ty == "regular file" || $ty == "regular empty file" ]] && [[ $uid == "$UID" && -r $path ]] && usable=true
+        fi
+        if [[ $usable == false ]]; then       # not there, or not ours to read: what the cache has stays
+            [[ -n ${f_st[$id]-} ]] && files+=${files:+,}'{"sid":"'$sid'","k":"'$key'","ino":'${f_ino[$id]}',"off":'${f_off[$id]}',"st":'${f_st[$id]}',"scanned":false,"behind":false}'
+            continue
+        fi
+        start_at=0 st=$zero scanned=false behind=false
+        if [[ -n ${f_st[$id]-} ]]; then
+            if [[ ${f_ino[$id]} == "$ino" ]] && (( f_off[$id] <= size )); then
+                start_at=${f_off[$id]} st=${f_st[$id]}
+                # a file that was emptied and written again keeps its inode: where the last look stopped the byte before must end a line,
+                # and it does not in nearly every such file (a rewrite that puts a newline exactly there is not seen)
+                if (( start_at > 0 && size > start_at )) && ! usage_ends_a_line "$path" "$start_at"; then
+                    start_at=0 st=$zero scanned=true
+                fi
+            else
+                scanned=true                  # the file is another one, or shorter: read again from its start
+            fi
+        else
+            scanned=true                      # a first look: the cache is to be written even when there is nothing in the file
+        fi
+        end=$start_at
+        if (( size > start_at )); then
+            if (( budget <= 0 )); then
+                behind=true
+            else
+                to=$size
+                if (( to - start_at > budget )); then to=$((start_at + budget)); behind=true; fi
+                usage_end "$path" "$start_at" "$to"
+                end=$REPLY
+                if (( end == start_at )) && [[ $behind == true ]]; then
+                    # one line is longer than the budget: it is read whole, up to its own newline and no further (the budget is
+                    # exceeded by that line and no more); a line whose newline has not been written yet is waited for
+                    n=$(tail -c +$((to + 1)) -- "$path" | head -n 1 | wc -c)
+                    if [[ $n =~ ^[0-9]+$ ]] && (( n > 0 )) && usage_ends_a_line "$path" $((to + n)); then
+                        end=$((to + n))
+                        (( end < size )) || behind=false
+                    fi
+                fi
+                if (( end > start_at )); then
+                    budget=$((budget - (end - start_at)))
+                    agent=true
+                    [[ $key == main ]] && agent=false
+                    if new=$(usage_scan "$path" "$start_at" "$end" "$st" "$agent") && [[ $new == '{'* ]]; then
+                        st=$new scanned=true
+                    else
+                        end=$start_at
+                    fi
+                fi
+            fi
+        fi
+        files+=${files:+,}'{"sid":"'$sid'","k":"'$key'","ino":'$ino',"off":'$end',"st":'$st',"scanned":'$scanned',"behind":'$behind'}'
+    done
+    # a subagent transcript the cache knows and the folder no longer lists is part of the session still
+    for id in "${!f_st[@]}"; do
+        [[ -n ${seen[$id]-} ]] && continue
+        sid=${id%%/*}
+        for i in "${!s_sid[@]}"; do
+            [[ ${s_sid[i]} == "$sid" ]] || continue
+            files+=${files:+,}'{"sid":"'$sid'","k":"'${id#*/}'","ino":'${f_ino[$id]}',"off":'${f_off[$id]}',"st":'${f_st[$id]}',"scanned":false,"behind":false}'
+        done
+    done
+
+    local sessions=
+    for i in "${!s_sid[@]}"; do
+        sessions+=${sessions:+,}'{"sid":"'${s_sid[i]}'","src":'${s_src[i]}',"age":'${s_age[i]}'}'
+    done
+    local answer
+    answer=$(printf '{"sessions":[%s],"files":[%s],"cut":[%s],"ended":[%s]}\n' "$sessions" "$files" "$(IFS=,; printf '%s' "${cut[*]}")" "$ended" \
+                 | jq -nr --argjson now "$now" --arg prices "$prices" "$jq_usage_common"$'\n'"$jq_usage_answer") || answer=
+    local -a rows=()
+    mapfile -t rows <<< "$answer"
+    if [[ -z ${rows[0]-} ]]; then
+        printf '%s\n' "$empty"
+        return 0
+    fi
+    printf '%s\n' "${rows[0]}"
+
+    # the caches that changed, and the ones that are gone or too old
+    local row json tmp
+    for row in "${rows[@]:1}"; do
+        [[ $row == W"$tab"* ]] || continue
+        rest=${row#W"$tab"}
+        name=${rest%%"$tab"*}
+        json=${rest#*"$tab"}
+        [[ $name =~ $sid_re ]] || continue
+        [[ ! -L $usage_dir ]] || continue
+        [[ -d $usage_dir ]] || mkdir -p -- "$usage_dir" || continue
+        tmp=$usage_dir/.$name.$$.tmp
+        { printf '%s\n' "$json" > "$tmp" && mv -f -T -- "$tmp" "$usage_dir/$name.json"; } || rm -f -- "$tmp"
+    done
+    (( ${#deletes[@]} )) && rm -f -- "${deletes[@]}"
+    # a temporary file left by a look that was killed: of exactly that shape, a plain file, a minute old
+    local mtime
+    local -a tmps=()
+    for f in "$usage_dir"/.*.tmp; do
+        [[ ${f##*/} =~ ^\.[A-Za-z0-9_-]{1,128}\.[0-9]{1,10}\.tmp$ && -f $f && ! -L $f ]] && tmps+=("$f")
+    done
+    if (( ${#tmps[@]} )); then
+        while read -r mtime f; do
+            [[ $mtime =~ ^[0-9]+$ ]] && (( now - mtime > 60 )) && rm -f -- "$f"
+        done < <(stat -c '%Y %n' -- "${tmps[@]}")
+    fi
+    return 0
+}
+
+cmd_usage
+exit

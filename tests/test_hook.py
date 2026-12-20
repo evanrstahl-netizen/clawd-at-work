@@ -24,7 +24,7 @@ T0 = 1_000_000
 KEYS = {
     "session_id", "cwd", "project", "state", "activity", "detail", "since", "turn_started",
     "subagents", "subagent_ids", "subagent_started", "agents", "stop_pending", "waiting_agent", "pid", "pid_start", "host", "konsole",
-    "account",
+    "account", "usage",
 }
 OTHER = {"label": "Other", "color": "#c8ced4"}
 

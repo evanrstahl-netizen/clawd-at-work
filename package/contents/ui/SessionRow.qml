@@ -3,6 +3,8 @@
 // its age. Clicking the header expands the row to the session's timeline (see Timeline.qml: where the history is on) and the
 // three actions. The roles come from Backend's model; the timeline's data (`historyEntry` and `historyNow`) is set by the
 // popup from the Backend's history.
+// Tokens and context: between the detail and the state the header has a context meter (ContextMeter.qml), and the opened row a line
+// that splits the tokens (UsageSplit.qml); both come from `usage`, the session's entry of `clawd-status usage`, and are there only with one.
 pragma ComponentBehavior: Bound
 
 import QtQuick
@@ -42,6 +44,10 @@ Item {
     property bool historyFailed: false
     property bool historyOn: true
 
+    // The tokens and the context: this session's entry of the last `clawd-status usage` (code/usage.mjs; null: none known)
+    property var usage: null
+    property bool usageOn: true         // usage is on: the meters' column is there (empty for a session with no context yet)
+
     signal toggled()
     signal goClicked()
     signal codeClicked()
@@ -53,9 +59,13 @@ Item {
     // the opened row: the timeline (the same height whether or not it has anything to show yet, so the answer arriving
     // does not move the buttons under the pointer), then the actions
     readonly property int timelineBlock: historyOn ? Theme.gaps.small + timeline.implicitHeight + Theme.gaps.medium : 0
-    // then one line for each agent (and a last one that says how many more), the same height whatever they say
-    readonly property int agentsBlock: agentRows > 0 ? (historyOn ? 0 : Theme.gaps.small) + agentRows * Theme.office.agentLine + Theme.gaps.medium : 0
-    implicitHeight: header.height + (expanded ? timelineBlock + agentsBlock + actions.height + Theme.gaps.medium : 0)
+    // the line that splits the tokens, under the timeline: there only for a session that has numbers
+    readonly property int usageBlock: usage !== null ? usageSplit.implicitHeight + Theme.gaps.small : 0
+    // then one line for each agent (and a last one that says how many more), the same height whatever they say; with neither the timeline
+    // nor the token line above them they keep a small gap from the header
+    readonly property int agentsLead: (historyOn || usage !== null) ? 0 : Theme.gaps.small
+    readonly property int agentsBlock: agentRows > 0 ? agentsLead + agentRows * Theme.office.agentLine + Theme.gaps.medium : 0
+    implicitHeight: header.height + (expanded ? timelineBlock + usageBlock + agentsBlock + actions.height + Theme.gaps.medium : 0)
     height: implicitHeight
 
     Rectangle {
@@ -173,6 +183,13 @@ Item {
                 color: Theme.colors.textMuted
                 font.pixelSize: Theme.fonts.caption
             }
+            ContextMeter {
+                objectName: "rowContext"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: Theme.sizes.colContext
+                entry: row.usage
+                reserved: row.usageOn
+            }
             ColumnLayout {
                 objectName: "rowState"
                 Layout.alignment: Qt.AlignVCenter
@@ -219,7 +236,7 @@ Item {
         objectName: "rowAgents"
         visible: row.expanded && row.agentCount > 0
         x: Theme.gaps.large + Theme.sizes.dot + Theme.gaps.large   // under the project name
-        y: header.height + row.timelineBlock + (row.historyOn ? 0 : Theme.gaps.small)
+        y: header.height + row.timelineBlock + row.usageBlock + row.agentsLead
         width: row.width - x - Theme.gaps.large
         Repeater {
             model: row.expanded ? Math.min(row.agentCount, Theme.office.agentLines) : 0
@@ -282,12 +299,21 @@ Item {
         }
     }
 
+    UsageSplit {
+        id: usageSplit
+        visible: row.expanded && row.usage !== null
+        x: Theme.gaps.large
+        y: header.height + row.timelineBlock
+        width: row.width - 2 * Theme.gaps.large
+        entry: row.usage
+    }
+
     Row {
         id: actions
         objectName: "rowActions"
         visible: row.expanded
         x: Theme.gaps.large + Theme.sizes.dot + Theme.gaps.large   // under the project name
-        y: header.height + row.timelineBlock + row.agentsBlock
+        y: header.height + row.timelineBlock + row.usageBlock + row.agentsBlock
         height: Theme.sizes.control
         spacing: Theme.gaps.medium
 

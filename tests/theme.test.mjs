@@ -2,7 +2,7 @@
 // control sizes), so one change reaches every file, and the contrast of text against what it is drawn on.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { colors, fonts, radii, sizes, gaps, delays, accents, office } from '../package/contents/code/theme.mjs';
+import { colors, fonts, radii, sizes, gaps, delays, accents, office, thresholds } from '../package/contents/code/theme.mjs';
 import { stateColor } from '../package/contents/code/format.mjs';
 import { serviceRows } from '../package/contents/code/services.mjs';
 
@@ -159,4 +159,22 @@ test('the office numbers: a crowd threshold, a walk, the time to leave, the agen
   assert.ok(office.walkMs > 0 && office.rideMs > 0 && office.leaveMs >= office.walkMs + office.rideMs + 200 && office.leaveMs <= office.walkMs + office.rideMs + 1000);
   assert.ok(Number.isInteger(office.agentLines) && office.agentLines >= 6 && office.agentLines <= 10);
   assert.ok(Number.isInteger(office.agentLine) && office.agentLine >= 18 && office.agentLine < sizes.control);
+});
+
+test('the context meter: thresholds in order, a thin bar, a column that leaves the detail its room, colours that show on every row and on the track', () => {
+  assert.deepEqual(thresholds, { contextWarn: 80, contextError: 95 });
+  assert.ok(thresholds.contextWarn > 0 && thresholds.contextWarn < thresholds.contextError && thresholds.contextError < 100);
+  assert.ok(Number.isInteger(sizes.meter) && sizes.meter >= 2 && sizes.meter <= 4);
+  assert.ok(Number.isInteger(sizes.colContext) && sizes.colContext >= 48);
+  // a session row at the narrowest popup: a dot, five columns, the detail and the gaps; the columns leave 240 px for the detail and the gaps
+  // (tst_styles.qml measures the detail itself: at least 180 px at 700 px, with the meter and the agent count both there)
+  const columns = sizes.dot + sizes.colProject + sizes.colAccount + sizes.colAgents + sizes.colContext + sizes.colState;
+  const room = sizes.popupMin - 2 * gaps.card - columns;
+  assert.ok(room >= 240, `the columns leave ${room} px`);
+  for (const color of ['textMuted', 'waiting', 'error']) {
+    for (const surface of ['card', 'rowHover', 'rowSelected']) {
+      assert.ok(contrast(colors[color], colors[surface]) >= 4.5, `${color} on ${surface}`);
+    }
+    assert.ok(contrast(colors[color], colors.cardBorder) >= 3, `${color} on the bar's track: ${contrast(colors[color], colors.cardBorder).toFixed(2)}`);
+  }
 });

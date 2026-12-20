@@ -14,6 +14,10 @@
 #   4. The approved prompt of a command that is 120 KB long (a script pasted into the command): the command line is cut at its
 #      end and compared on its first 60 characters. Bash's pattern removal takes time with the square of the length when its
 #      pattern is not there, so each is guarded; this line is what notices an unguarded one.
+#   5. `clawd-status usage` (the widget runs it when the popup opens and every 15 s after, never in the steady state): 5 live
+#      sessions whose transcripts hold invented text, in four cases. Nothing new since the last look (the cache is only compared
+#      with `stat`); a response appended to each; the first look at a transcript of 50 MB with 3 subagent transcripts of 1 MB (the
+#      cache is deleted before each run); and, for comparison, the same first look with the switch no-usage (it reads nothing).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 status=${CLAWD_STATUS:-$root/bin/clawd-status}   # CLAWD_STATUS=<path> times another copy of the script (the one before a change)
@@ -145,3 +149,78 @@ prompt="Wants to run Bash: echo ${big:0:55}"$'\u2026'
 write_session 1 waiting none "$prompt" 20 null "$me" "$my_start"
 "$status" sessions | jq -e '[.sessions[] | .inferred] == ["approved"]' > /dev/null
 measure "a 120 KB command line, approved"
+
+# set-up 5. `clawd-status usage`. A block of about 100 KB (invented text: 20 responses of three lines each, and the user lines, tool
+# results and attachments that surround them in a real transcript) is repeated up to 50 MB for the big transcript; the five sessions
+# of the other cases have 1 MB each and 3 subagent transcripts.
+rm -f "$CLAWD_STATE_DIR"/sessions/* "$CLAWD_STATE_DIR"/sessions/.*.lock
+rm -rf "$CLAWD_STATE_DIR/approved"
+mkdir -p "$tmp/claude"
+block=$tmp/block.jsonl
+: > "$block"
+filler=$(head -c 1500 /dev/zero | tr '\0' 'a')
+for ((n = 1; n <= 20; n++)); do
+    for part in 1 2 3; do
+        printf '{"type":"assistant","isSidechain":false,"message":{"id":"msg_%d","model":"example-model-large","role":"assistant","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":40,"cache_read_input_tokens":9000,"output_tokens":120}}}\n' "$n" "$filler" >> "$block"
+    done
+    printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","content":"%s"}]}}\n' "$filler$filler$filler" >> "$block"
+    printf '{"type":"attachment","attachment":{"type":"text","text":"%s"}}\n' "$filler" >> "$block"
+done
+usage_transcript() {   # <n>: the path of session <n>'s transcript
+    echo "$tmp/claude/00000000-0000-4000-8000-00000000000$1.jsonl"
+}
+for i in 1 2 3 4 5; do
+    sid=00000000-0000-4000-8000-00000000000$i
+    t=$(usage_transcript "$i")
+    : > "$t"
+    for ((n = 0; n < 10; n++)); do cat "$block" >> "$t"; done     # about 1 MB
+    mkdir -p "${t%.jsonl}/subagents"
+    for a in 1 2 3; do cp "$t" "${t%.jsonl}/subagents/agent-a$a.jsonl"; done
+    write_session "$i" working read "Read · sampler.py" $((30 * i)) null "$me" "$my_start"
+    jq -c --arg t "$t" '. + {usage: {transcript: $t, model: "example-model-large", context_limit: 1000000}}' "$CLAWD_STATE_DIR/sessions/$sid.json" \
+        > "$CLAWD_STATE_DIR/sessions/.$sid.tmp"
+    mv "$CLAWD_STATE_DIR/sessions/.$sid.tmp" "$CLAWD_STATE_DIR/sessions/$sid.json"
+done
+"$status" usage | jq -e '(.sessions | length) == 5 and ([.sessions[] | .complete and .tokens > 0 and .context_tokens == 9043] | all)' > /dev/null
+measure "usage, 5 sessions with 3 subagent transcripts each, nothing new" usage
+
+runs=15
+times=()
+for ((i = 0; i < runs; i++)); do
+    for k in 1 2 3 4 5; do head -n 4 "$block" >> "$(usage_transcript "$k")"; done      # one more response (three lines) for each session
+    s=${EPOCHREALTIME/./}
+    "$status" usage > /dev/null
+    e=${EPOCHREALTIME/./}
+    times+=($((e - s)))
+done
+median_us=$(printf '%s\n' "${times[@]}" | sort -n | sed -n "$((runs / 2 + 1))p")
+printf 'usage, a response appended to each of 5 sessions: median of %d runs: %d.%03d ms\n' "$runs" $((median_us / 1000)) $((median_us % 1000))
+
+# the first look at a big transcript: the cache is deleted before each run
+rm -f "$CLAWD_STATE_DIR"/sessions/* "$CLAWD_STATE_DIR"/sessions/.*.lock
+rm -rf "$CLAWD_STATE_DIR/usage"
+big=$tmp/claude/00000000-0000-4000-8000-0000000000aa.jsonl
+: > "$big"
+while (( $(stat -c %s "$big") < 50 * 1024 * 1024 )); do cat "$block" >> "$big"; done
+sid=00000000-0000-4000-8000-0000000000aa
+write_session 1 working read "Read · sampler.py" 30 null "$me" "$my_start"
+mv "$CLAWD_STATE_DIR/sessions/00000000-0000-4000-8000-000000000001.json" "$CLAWD_STATE_DIR/sessions/$sid.json"
+jq -c --arg t "$big" --arg sid "$sid" '. + {session_id: $sid, usage: {transcript: $t, model: "example-model-large", context_limit: 1000000}}' \
+    "$CLAWD_STATE_DIR/sessions/$sid.json" > "$CLAWD_STATE_DIR/sessions/.$sid.tmp"
+mv "$CLAWD_STATE_DIR/sessions/.$sid.tmp" "$CLAWD_STATE_DIR/sessions/$sid.json"
+runs=5
+times=()
+for ((i = 0; i < runs; i++)); do
+    rm -rf "$CLAWD_STATE_DIR/usage"
+    s=${EPOCHREALTIME/./}
+    "$status" usage > /dev/null
+    e=${EPOCHREALTIME/./}
+    times+=($((e - s)))
+done
+median_us=$(printf '%s\n' "${times[@]}" | sort -n | sed -n "$((runs / 2 + 1))p")
+printf 'usage, the first look at a transcript of %d MB: median of %d runs: %d.%03d ms\n' $(( $(stat -c %s "$big") / 1048576 )) "$runs" $((median_us / 1000)) $((median_us % 1000))
+"$status" usage | jq -e '(.sessions | length) == 1 and .sessions[0].complete and .sessions[0].tokens > 100000' > /dev/null
+
+touch "$CLAWD_STATE_DIR/no-usage"
+measure "usage, switched off (nothing is read)" usage
+rm -f "$CLAWD_STATE_DIR/no-usage"

@@ -18,6 +18,15 @@
 # {state: "ended", ...} before it deletes the session file. The file is never trimmed here (clawd-status history
 # does that), and a file named $CLAWD_STATE_DIR/no-history turns the recording off.
 #
+# Usage: for `clawd-status usage` (token and context numbers) the session file also keeps `usage`: {transcript, model,
+# context_limit}, three values copied from the payload as they are and nothing else of it (the reader checks them). `transcript` is
+# the payload's transcript_path (the file `clawd-status usage` reads the numbers from; this hook never opens it); `model` and
+# `context_limit` (the payload's model and context_window.context_window_size) are the lead's: only an event that is not a
+# subagent's updates them, together (a payload that names the model and no window leaves the window unknown: the old one was
+# the old model's). Events that carry no model (UserPromptSubmit, SessionStart, ...) keep what was recorded. No text of the payload
+# is ever copied. A file named $CLAWD_STATE_DIR/no-usage turns it off: the key is then missing from the file, and gone from it
+# at the next event.
+#
 # Notifications: a session in a Konsole tab that starts waiting, hits an error or finishes a turn of
 # 60 s or more gets a desktop notification, at most one per session per 10 s (the last send's epoch is
 # in $CLAWD_STATE_DIR/notified/<session_id>). notify-send runs detached (setsid, in the background, under
@@ -108,6 +117,8 @@ dir=$state_dir/sessions
 file=$dir/$sid.json
 hist=true   # recording on: the file $state_dir/no-history turns it off
 [[ -e $state_dir/no-history ]] && hist=false
+usage=true  # the numbers `clawd-status usage` needs: the file $state_dir/no-usage turns them off
+[[ -e $state_dir/no-usage ]] && usage=false
 
 # Claude Code does not wait for one hook before starting the next, and every run reads the file, builds
 # the next one from it and renames it into place. Two overlapping runs would both start from the old file
@@ -124,6 +135,7 @@ accounts=/dev/null
 
 read -r -d '' program <<'JQ'
 def str: if type == "string" then . else empty end;
+def tstr($n): if type == "string" and length >= 1 and length <= $n then . else null end;
 # one line, control characters and separators folded to single spaces, cut early to stay cheap
 def oneline: .[0:400] | gsub("[\\p{C}\\p{Z}]+"; " ") | sub("^ "; "") | sub(" $"; "");
 def cut: if length > 80 then .[0:79] + "…" else . end;
@@ -236,7 +248,7 @@ if type != "object" or .session_id != $sid then empty else
       "delete",
       # the end of a session that has a file: its last word in the history (nothing for one this hook never saw)
       ( if $hist and $ps != null then
-          (($in.cwd | str) // ($p.cwd | str) // "") as $cwd
+          (($in.cwd | tstr(4096)) // ($p.cwd | tstr(4096)) // "") as $cwd
           | ({t: $now, state: "ended", activity: "none", detail: "Session ended", project: (project($cwd) | oneline | cut), account: account}
              + (if $pd != null then {prev_detail: ($pd | oneline | cut)} else {} end))
           | tojson
@@ -338,7 +350,17 @@ if type != "object" or .session_id != $sid then empty else
        elif $ppend and $ps == "working" and $state == "working" and (($pd // "") | startswith("waiting on ")) then
          (if $pending and $count > 0 then waiting($count) else "Thinking" end)
        else ($pd // "Working") end) as $detail
-    | ($in.cwd | str) // ($p.cwd | str) // "" | . as $cwd
+    # Where `clawd-status usage` finds the numbers: three values of the payload, copied as they are (it checks them), no text. A string
+    # that is too long (the model over 64 characters, the path over 1024), a value of another kind, and a previous record that is not an
+    # object are no value: they are not recorded and cannot slow or stop this run.
+    | (($p.usage | objects) // {}) as $pu
+    | (.model | tstr(64)) as $m
+    | ($aid == null and $m != null) as $new
+    | {transcript: ((.transcript_path | tstr(1024)) // ($pu.transcript | tstr(1024))),
+       model: (if $new then $m else ($pu.model | tstr(64)) end),
+       context_limit: (if $new then ((.context_window | objects | .context_window_size | numbers) // null)
+                       else (($pu.context_limit | numbers) // null) end)} as $usagesrc
+    | ($in.cwd | tstr(4096)) // ($p.cwd | tstr(4096)) // "" | . as $cwd
     | {
         session_id: $sid,
         cwd: $cwd,
@@ -360,12 +382,13 @@ if type != "object" or .session_id != $sid then empty else
         pid_start: $pid_start,
         host: host,
         konsole: (if host == "konsole" then {service: $kservice, window: $kwindow, session: $ksession} else null end),
-        account: account
+        account: account,
+        usage: $usagesrc
       } as $new
     # Output: the new file as one line, then the history line (a blank line when this event changes no state), then
     # (only when a notification is due) its title and its body, each on a line of its own; oneline has folded every line
     # break out of them.
-    | ($new | tojson),
+    | ($new | if $usage then . else del(.usage) end | tojson),
       ( if $hist and $new.state != $ps then
           ($new | {t: $now, state, activity, detail, project: (.project | oneline | cut), account}
            + (if $pd != null then {prev_detail: ($pd | oneline | cut)} else {} end))
@@ -385,7 +408,7 @@ JQ
 
 # a pipe, not a here-string: bash backs a big here-string with a file in $TMPDIR
 out=$(printf '%s\n' "$payload" | jq -r \
-    --arg sid "$sid" --argjson now "$now" --argjson ttl "$ttl" --argjson pid "$pid" --arg pid_start "$pid_start" --argjson hist "$hist" \
+    --arg sid "$sid" --argjson now "$now" --argjson ttl "$ttl" --argjson pid "$pid" --arg pid_start "$pid_start" --argjson hist "$hist" --argjson usage "$usage" \
     --arg home "$HOME" --arg cfg "$CLAUDE_CONFIG_DIR" \
     --arg term "$TERM_PROGRAM" --arg entrypoint "$CLAUDE_CODE_ENTRYPOINT" \
     --arg kservice "$KONSOLE_DBUS_SERVICE" --arg kwindow "$KONSOLE_DBUS_WINDOW" --arg ksession "$KONSOLE_DBUS_SESSION" \

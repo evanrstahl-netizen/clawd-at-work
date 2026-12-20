@@ -14,8 +14,8 @@ const SPEC = {
 };
 const natural = SPEC.chrome + 400 + SPEC.list.full + 190;
 
-test('the levels: full size, then a short list and folded services, then 0.75, then 0.5', () => {
-  assert.deepEqual(LEVELS.map((l) => [l.zoom, l.rows, l.folded]), [[1, 6, false], [1, 3, true], [0.75, 3, true], [0.5, 3, true]]);
+test('the levels: full size, then a short list and folded services, then 0.75, then 0.5, then 0.5 with two rows', () => {
+  assert.deepEqual(LEVELS.map((l) => [l.zoom, l.rows, l.folded]), [[1, 6, false], [1, 3, true], [0.75, 3, true], [0.5, 3, true], [0.5, 2, true]]);
 });
 
 test('with room enough (or no limit) the popup is not compact', () => {
@@ -43,7 +43,14 @@ test('still too tall: the office at 0.75, and only after that at 0.5; the first 
   assert.deepEqual([p.index, p.zoom, p.fits], [3, 0.5, true]);
   // nothing fits: the smallest, said so
   p = pickLevel(SPEC, { width: 3000, height: 300 });
-  assert.deepEqual([p.index, p.zoom, p.fits], [3, 0.5, false]);
+  assert.deepEqual([p.index, p.zoom, p.fits], [4, 0.5, false]);
+  // the last resort, two rows in the list, is taken only when three do not fit (a spec without `tight` has none to offer)
+  const tight = { ...SPEC, list: { ...SPEC.list, tight: SPEC.list.compact - 50 } };
+  const h3 = SPEC.chrome + 200 + SPEC.list.compact + 44;
+  p = pickLevel(tight, { width: 3000, height: h3 + FRAME_MARGIN - 1 });
+  assert.deepEqual([p.index, p.rows, p.fits], [4, 2, true]);
+  p = pickLevel(SPEC, { width: 3000, height: h3 + FRAME_MARGIN - 1 });
+  assert.equal(p.fits, false);
 });
 
 test('a popup too wide for the screen is scaled even when it is short enough', () => {

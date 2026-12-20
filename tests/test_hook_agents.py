@@ -933,6 +933,22 @@ class PreviousHook(AgentCase):
         self.assertEqual((s["state"], s["detail"], s["subagents"], s["subagent_ids"], s["stop_pending"]),
                          ("done", "Finished · 0 m 13 s", 0, [], False))
 
+    def test_the_usage_record_is_tolerated_by_the_previous_hook_and_comes_back(self):
+        old, new = PREVIOUS_HOOK, HOOK
+        s = self.step(new, "PreToolUse_Edit", T0)
+        self.assertEqual(s["usage"]["model"], "example-model-large")
+        # the previous hook knows no `usage`: it does its work as ever and the key is not in what it writes
+        s = self.step(old, "PostToolUse", T0 + 1)
+        self.assertNotIn("usage", s)
+        self.assertEqual((s["state"], s["detail"]), ("working", "Thinking"))
+        # this hook takes the file back: the path is in every payload, the model and the window come with the next tool event
+        s = self.step(new, "UserPromptSubmit", T0 + 2)
+        self.assertEqual(set(s["usage"]), {"transcript", "model", "context_limit"})
+        self.assertIsNotNone(s["usage"]["transcript"])
+        self.assertEqual((s["usage"]["model"], s["usage"]["context_limit"]), (None, None))
+        s = self.step(new, "PreToolUse_Edit", T0 + 3)
+        self.assertEqual((s["usage"]["model"], s["usage"]["context_limit"]), ("example-model-large", 1000000))
+
     def test_a_pending_stop_survives_changes_of_hook_in_the_middle(self):
         order = [PREVIOUS_HOOK, HOOK, PREVIOUS_HOOK, HOOK]
         self.step(order[0], "UserPromptSubmit", T0)

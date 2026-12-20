@@ -20,6 +20,8 @@
 //   timeline of one session. `closedAt` is when the popup was last closed (kept here, in memory: it is the widget's own
 //   state, no file): opened again after more than 10 minutes, the popup says what changed meanwhile (`awayText`, shown for
 //   15 s in the header's second line).
+// - Usage: `clawd-status usage` (tokens and context) once when the popup opens and then every 15 s while it is open and quiet mode is
+//   off, never while it is closed (UsageStore.qml, the `usage` property).
 import QtQuick
 import org.kde.plasma.plasma5support as Plasma5Support
 import "../code/paths.js" as Paths
@@ -126,6 +128,15 @@ Item {
 
     ListModel {
         id: endedStore
+    }
+
+    // Tokens and context: `clawd-status usage` once when the popup opens and every 15 s while it is open (UsageStore.qml);
+    // `usage.entryOf(sid)` is a session's numbers and `usage.segments` the footer's accounts.
+    readonly property alias usage: usageStore
+    UsageStore {
+        id: usageStore
+        backend: backend
+        command: Format.shellQuote(Paths.binDir + "/clawd-status") + " usage"
     }
 
     Plasma5Support.DataSource {
@@ -267,6 +278,7 @@ Item {
         available = true;
         failedPolls = 0;
         historyOnHint = doc.history !== false;
+        usageStore.hint = doc.usage !== false;
         if (!quietBusy && epoch === quietEpoch) quiet = !!doc.quiet;
         mostUrgent = doc.most_urgent || "";
         waitingCount = Number(doc.waiting) || 0;

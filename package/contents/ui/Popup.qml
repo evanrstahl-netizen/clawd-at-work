@@ -76,6 +76,10 @@ Item {
     readonly property var levelSpec: {
         let items = 3;            // the header, the office and the list
         let chrome = 2 * Theme.gaps.card + headerBlock.implicitHeight;
+        if (usageFooter.visible) {   // the tokens line under the list: reserved while usage is on and there are sessions, so it is in the spec then
+            items += 1;
+            chrome += usageFooter.implicitHeight;
+        }
         if (recentSection.visible) {
             items += 1;
             chrome += Theme.sizes.control;
@@ -91,7 +95,7 @@ Item {
             officeHeight: style.height,
             minWidth: Theme.sizes.popupMin,
             side: 2 * Theme.gaps.card,
-            list: { full: listHeightFor(6), compact: listHeightFor(3) },
+            list: { full: listHeightFor(6), compact: listHeightFor(3), tight: listHeightFor(2) },
             services: hasServices ? { full: servicesSection.implicitHeight, folded: Theme.sizes.control } : null,
         };
     }
@@ -99,7 +103,7 @@ Item {
     // The room the list has when a row is open in compact mode: what the screen leaves less all the rest of the popup (and an
     // open Recently finished list)
     readonly property real listRoom: availableHeight > 0
-        ? availableHeight - Compact.FRAME_MARGIN - (level.height - levelSpec.list.compact)
+        ? availableHeight - Compact.FRAME_MARGIN - (level.height - (level.rows === 2 ? levelSpec.list.tight : levelSpec.list.compact))
           - (recentSection.listShown ? recentSection.implicitHeight - Theme.sizes.control : 0)
         : 100000
 
@@ -361,6 +365,8 @@ Item {
             clip: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
+            // (the list got its room after the row opened, or the row grew: the view follows)
+            onHeightChanged: if (popup.selectedId !== "") Qt.callLater(popup.revealSelected)
             // (the row opens a moment after it is selected, and its height grows then)
             onContentHeightChanged: if (popup.selectedId !== "") Qt.callLater(popup.revealSelected)
 
@@ -379,6 +385,8 @@ Item {
                 letter: Figures.chipOf({ session_id: sessionRow.sid }, officeScene.book).letter
                 accent: Figures.chipOf({ session_id: sessionRow.sid }, officeScene.book).accent
                 agents: officeScene.agentLists[sessionRow.sid] || []
+                usage: popup.backend ? popup.backend.usage.entryOf(sessionRow.sid) : null
+                usageOn: popup.backend ? popup.backend.usage.shown : false
                 onToggled: popup.select(sessionRow.sid)
                 onGoClicked: popup.backend.go(sessionRow.sid)
                 onCodeClicked: popup.backend.openInCode(sessionRow.cwd)
@@ -395,6 +403,17 @@ Item {
                 color: Theme.colors.textMuted
                 font.pixelSize: Theme.fonts.secondary
             }
+        }
+
+        // The tokens of each account, under the session list: its line is there while usage is on and there are sessions (not when
+        // usage is switched off), and has the totals once `clawd-status usage` has numbers for an account
+        UsageFooter {
+            id: usageFooter
+            objectName: "usageFooter"
+            Layout.fillWidth: true
+            // the line is there (empty) from the first frame while usage is on and there are sessions, so the numbers coming move nothing
+            reserved: popup.backend ? popup.backend.usage.shown && popup.backend.sessions.length > 0 : false
+            segments: popup.backend ? popup.backend.usage.segments : []
         }
 
         // The sessions that ended in the last 24 h: one line, always there while the history is on (so Services stays where it is

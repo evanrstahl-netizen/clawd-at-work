@@ -3,7 +3,7 @@
 
     python3 tools/make_screenshots.py [scene ...]
 
-Scenes: popup (popup.png, new-session.png, confirm.png, style-picker.png), history (history.png), header (header.png), office
+Scenes: popup (popup.png, new-session.png, confirm.png, style-picker.png), history (history.png), usage (usage.png), header (header.png), office
 (office.gif), styles (office-<style>.png and office-<style>-stress.png for each office style), compact (compact.png, compact-floors.png, compact-768-<style>.png),
 stations (stations.png), sky (sky.png), panel (panel-icon.png, panel-icon.gif), poses (poses.png). With no argument every scene is
 rendered.
@@ -98,14 +98,16 @@ def session(sid, project, account, state, detail, age, activity="none", subagent
     return doc
 
 
-def document(sessions, quiet=False):
-    """The line `clawd-status sessions` prints: sessions most urgent first, longest in their state first."""
+def document(sessions, quiet=False, usage=False):
+    """The line `clawd-status sessions` prints: sessions most urgent first, longest in their state first. `usage` is whether the picture
+    shows tokens and context: the popup's pictures do (the product as it is), the header's and the stations' fakes say it is off."""
     ordered = sorted(sessions, key=lambda s: (-s["rank"], s["since"], s["session_id"]))
     urgent = ordered[0]["state"] if ordered else None
     return {
         "sessions": ordered,
         "quiet": quiet,
         "history": True,
+        "usage": usage,
         "most_urgent": urgent,
         "waiting": sum(1 for s in ordered if s["state"] == "waiting"),
     }
@@ -184,6 +186,39 @@ def history_document(live=None, ended_list=None, enabled=True):
     return {"enabled": enabled, "now": NOW, "since": NOW - 86400, "live": HISTORY_LIVE if live is None else live,
             "ended": HISTORY_ENDED if ended_list is None else ended_list,
             "ended_count": len(HISTORY_ENDED if ended_list is None else ended_list)}
+
+
+# The tokens and the context of the popup's six sessions, as `clawd-status usage` would say them (see docs/INTERNALS.md): the model is
+# made up, and so is every number. Context meters at different levels: 62 %, 96 % (the error colour), 83 % (the waiting colour),
+# 24 %, a size with no window known, and a session that has just been compacted (no context to show).
+def usage_session(sid, account, context, limit, tokens, split, agents=0):
+    row = {"session_id": sid, "account": {"label": account, "color": ACCOUNTS[account]}, "model": "example-model-large",
+           "tokens": tokens, "total_tokens": dict(zip(("input", "output", "cache_read", "cache_write"), split)),
+           "agent_tokens": agents, "complete": True}
+    if context is not None:
+        row["context_tokens"] = context
+    if limit is not None:
+        row["context_limit"] = limit
+    return row
+
+
+USAGE_SESSIONS = [
+    usage_session("demo-docs-site", "Personal", 124_000, 200_000, 1_800_000, (1_200_000, 84_000, 9_100_000, 310_000)),
+    usage_session("demo-api-server", "Work", 192_000, 200_000, 520_000, (300_000, 60_000, 4_800_000, 160_000), agents=140_000),
+    usage_session("demo-blog", "Personal", 166_000, 200_000, 910_000, (600_000, 40_000, 3_500_000, 270_000)),
+    usage_session("demo-sandbox", "Work", 48_000, 200_000, 250_000, (170_000, 20_000, 1_300_000, 60_000)),
+    usage_session("demo-sketchbook", "Personal", 88_000, None, 400_000, (250_000, 30_000, 2_100_000, 120_000)),
+    usage_session("demo-my-project", "Work", None, 200_000, 100_000, (60_000, 10_000, 600_000, 30_000)),
+]
+
+
+def usage_document():
+    def account(label):
+        rows = [r for r in USAGE_SESSIONS if r["account"]["label"] == label]
+        total = {k: sum(r["total_tokens"][k] for r in rows) for k in ("input", "output", "cache_read", "cache_write")}
+        return {"label": label, "color": ACCOUNTS[label], "sessions": len(rows), "tokens": sum(r["tokens"] for r in rows), "total_tokens": total}
+    accounts = sorted([account("Personal"), account("Work")], key=lambda a: -a["tokens"])
+    return {"enabled": True, "now": NOW, "priced": False, "sessions": USAGE_SESSIONS, "accounts": accounts}
 
 
 # The header at its busiest: every state at once (twelve sessions, projects repeat across accounts), so the summary is as
@@ -412,7 +447,8 @@ def sans_font():
 # ---------------------------------------------------------------------------------------------------------------------
 
 def scene_popup(stage, qml):
-    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
+    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS, usage=True), ensure_ascii=False))
+    stage.write_fake("usage.json", json.dumps(usage_document(), ensure_ascii=False))
     stage.write_fake("services.json", json.dumps(SERVICES))
     stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
     stage.write_fake("profiles.txt", "\n".join(PROFILES) + "\n")
@@ -457,7 +493,8 @@ def scene_compact(stage, qml):
     """compact.png: the default style on a 1920 x 1080 screen (a short list, Services folded); compact-floors.png: Two floors, the
     tallest room, which needs the office at 0.75 there; compact-768-<style>.png: each style on a 1366 x 768 screen (the office at
     0.5, centred on its band, with its tags and labels as real text)."""
-    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
+    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS, usage=True), ensure_ascii=False))
+    stage.write_fake("usage.json", json.dumps(usage_document(), ensure_ascii=False))
     stage.write_fake("services.json", json.dumps(SERVICES))
     stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
     shots = [("open", 1920, 1080, "compact"), ("floors", 1920, 1080, "compact-floors")]
@@ -472,7 +509,8 @@ def scene_compact(stage, qml):
 
 def scene_history(stage, qml):
     """history.png: the session list with the first row opened (its timeline) and the Recently finished list opened."""
-    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
+    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS, usage=True), ensure_ascii=False))
+    stage.write_fake("usage.json", json.dumps(usage_document(), ensure_ascii=False))
     stage.write_fake("services.json", json.dumps(SERVICES))
     stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
     stage.configure(selected="demo-docs-site", style="classic")
@@ -482,6 +520,30 @@ def scene_history(stage, qml):
     _, y, _, h = geometry(log, "recent")
     bottom = y + h
     magick(stage.out / "history-raw.png", "-crop", f"852x{bottom - top + 20}+0+{top - 8}", "+repage", IMAGES / "history.png")
+
+
+def scene_usage(stage, qml):
+    """usage.png: the session list as it is, with its context meters and the tokens of each account under it, and under that the list
+    again with the first row opened (its timeline, and the line that splits its tokens)."""
+    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS, usage=True), ensure_ascii=False))
+    stage.write_fake("services.json", json.dumps(SERVICES))
+    stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
+    stage.write_fake("usage.json", json.dumps(usage_document(), ensure_ascii=False))
+    stage.configure(selected="demo-docs-site")
+    log = stage.run_qml(qml, "usage")
+    font = sans_font()
+    parts = []
+    for raw, list_name, footer_name, caption in (
+            ("usage-closed-raw", "list", "footer", "The context of each session as a meter, and the tokens of each account under the list"),
+            ("usage-open-raw", "list2", "footer2", "An opened row: its timeline, then how its tokens split")):
+        matte(stage.out / raw, stage.out / f"{raw}.png")
+        _, top, _, _ = geometry(log, list_name)
+        _, y, _, h = geometry(log, footer_name)
+        part = stage.root / f"{raw}-part.png"
+        magick(stage.out / f"{raw}.png", "-crop", f"852x{y + h - top + 20}+0+{top - 8}", "+repage", "-background", "#ffffff00",
+               "-gravity", "North", "-splice", "0x30", "-font", font, "-fill", "#7d8590", "-pointsize", "14", "-annotate", "+0+4", caption, part)
+        parts.append(part)
+    magick(*parts, "-append", "+repage", IMAGES / "usage.png")
 
 
 def configure_scenario(stage):
@@ -629,6 +691,7 @@ SCENES = {
     "styles": scene_styles,
     "compact": scene_compact,
     "history": scene_history,
+    "usage": scene_usage,
     "header": scene_header,
     "office": scene_office,
     "stations": scene_stations,

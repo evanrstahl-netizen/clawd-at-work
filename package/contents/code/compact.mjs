@@ -15,6 +15,7 @@ export const LEVELS = [
   { zoom: 1, rows: 3, folded: true },
   { zoom: 0.75, rows: 3, folded: true },
   { zoom: 0.5, rows: 3, folded: true },
+  { zoom: 0.5, rows: 2, folded: true },   // the last resort: two rows in the list (it scrolls), for a small screen with the tokens line reserved
 ];
 
 // The room a popup needs around it on the screen (its frame, and its gap to the panel it opens from), in px.
@@ -23,7 +24,7 @@ export const FRAME_MARGIN = 40;
 // What an opened session row takes on top of the popup's collapsed height (its timeline, agents and buttons): the popup has to fit
 // the screen with a row open too. At full size the list grows by the whole row (up to about 200 px for an ordinary one); in
 // compact mode the list is held to the room that is left, with at least this much beyond its three rows.
-export const OPEN_ROW = [200, 80, 80, 80];
+export const OPEN_ROW = [200, 80, 80, 80, 80];
 
 // spec: {
 //   chrome         the height of everything that does not change with the level: padding, header, lines between sections, spacing
@@ -44,7 +45,7 @@ export function pickLevel(spec, avail) {
   for (let i = 0; i < LEVELS.length; i++) {
     const lv = LEVELS[i];
     const services = spec.services ? (lv.folded ? spec.services.folded : spec.services.full) : 0;
-    const height = spec.chrome + Math.round(spec.officeHeight * lv.zoom) + (lv.rows === 6 ? spec.list.full : spec.list.compact) + services;
+    const height = spec.chrome + Math.round(spec.officeHeight * lv.zoom) + (lv.rows === 6 ? spec.list.full : lv.rows === 2 && spec.list.tight !== undefined ? spec.list.tight : spec.list.compact) + services;
     const width = Math.max(Math.round(spec.officeWidth * lv.zoom), spec.minWidth || 0) + spec.side;
     all.push({
       index: i, zoom: lv.zoom, rows: lv.rows, folded: lv.folded && !!spec.services, compact: i > 0, width: width, height: height,

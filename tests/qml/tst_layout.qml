@@ -9,6 +9,7 @@ import QtQuick
 import QtTest 1.2
 import "../pkg/contents/ui"
 import "../pkg/contents/code/theme.mjs" as Theme
+import "../pkg/contents/code/usage.mjs" as UsageLogic
 
 Item {
     id: root
@@ -35,6 +36,13 @@ Item {
         property string awayText: ""
         property var entries: ({})
         property ListModel endedModel: ListModel {}
+        // the tokens and the context: what the popup reads of them (entries by session id, as code/usage.mjs's entryOf gives them)
+        property QtObject usage: QtObject {
+            property var entries: ({})
+            property var segments: []
+            property bool shown: true      // usage is on (the sessions poll says so, and no answer says it is off)
+            function entryOf(sid) { return entries[sid] || null; }
+        }
         function entryOf(sid) { return entries[sid] || null; }
         function loadProfiles() {}
         function setQuiet(on) {}
@@ -166,6 +174,9 @@ Item {
         function init() {
             popup.popupOpen = false;
             fake.quiet = false;
+            fake.usage.entries = {};
+            fake.usage.segments = [];
+            fake.usage.shown = true;
             fake.entries = {};
             fake.awayText = "";
             fake.historyOff = false;
@@ -1088,9 +1099,10 @@ Item {
             const xs = counts.map(function (c) { return c.mapToItem(popup, 0, 0).x; });
             for (let i = 1; i < xs.length; i++) compare(xs[i], xs[0], "row " + i);
             compare(counts[0].width, Theme.sizes.colAgents);
-            // and it ends where the state column starts, less the gap
-            const state = named("rowState")[0].mapToItem(popup, 0, 0).x;
-            compare(xs[0] + Theme.sizes.colAgents + Theme.gaps.large, state);
+            // and it ends where the next column starts (the context meter's while usage is on, else the state's), less the gap
+            const meters = named("rowContext").filter(function (c) { return c.visible; });
+            const next = (meters.length > 0 ? meters[0] : named("rowState")[0]).mapToItem(popup, 0, 0).x;
+            compare(xs[0] + Theme.sizes.colAgents + Theme.gaps.large, next);
             // the state column is the theme's width, whatever the detail says
             for (const s of named("rowState")) compare(s.width, Theme.sizes.colState);
         }
@@ -1181,6 +1193,253 @@ Item {
             compare(figs.length, 3);
             compare(figs.filter(function (c) { return c.kind === "sub"; }).map(function (c) { return c.shortName; }).join(), "a1,a2");
             compare(named("rowAgentCount").filter(function (c) { return c.visible; })[0].text, "2 agents");
+        }
+
+        // ---- tokens and context: the meter in a row, the split in the opened row, the totals under the list ----
+
+        // one session's entry of the usage document, as code/usage.mjs makes it (the numbers of a made-up session)
+        function usageEntry(over) {
+            const s = Object.assign({
+                session_id: "x", account: { label: "Personal", color: "#ffe08a" }, model: "example-model-large", context_tokens: 124000,
+                context_limit: 200000, tokens: 1800000, total_tokens: { input: 1200000, output: 84000, cache_read: 9100000, cache_write: 310000 },
+                agent_tokens: 0, complete: true,
+            }, over || {});
+            return UsageLogic.entryOf({ enabled: true, priced: false, sessions: [s], accounts: [] }, "x");
+        }
+
+        function meterRow(sid) {
+            const row = collect(popup, function (it) { return it.objectName === "rowHeader" && it.parent.sid === sid; });
+            return row.length === 1 ? row[0] : null;
+        }
+
+        function meters() {
+            return named("rowContext");
+        }
+
+        // the meters that have something to say (every row has the column while usage is on, empty where the context is not known)
+        function litMeters() {
+            return meters().filter(function (m) { return m.visible && collect(m, function (it) { return it.objectName === "contextText"; })[0].text !== ""; });
+        }
+
+        function test_the_context_meter_has_its_own_column_and_leaves_the_detail_its_room() {
+            fake.usage.entries = {
+                c1: usageEntry({ context_tokens: 124000 }),                       // 62 %
+                c2: usageEntry({ context_limit: undefined }),                     // the size only
+                c3: usageEntry({ context_tokens: 190000 }),                       // 95 %
+                c4: usageEntry({ context_tokens: 199000 }),                       // 100 % (99.5)
+                c5: usageEntry({ context_tokens: undefined }),                    // not known: no meter
+            };
+            show(root.popupScene);
+            const lit = litMeters();
+            compare(lit.length, 4, "the meters that say something");
+            compare(meters().length, 6, "every row has one");
+            compare(meters().filter(function (m) { return m.visible; }).length, 6, "and the column is there in every row");
+            const state = named("rowState")[0];
+            for (let i = 0; i < lit.length; i++) {
+                const m = lit[i];
+                compare(m.width, Theme.sizes.colContext);
+                // the same column in every row: left edge and right edge
+                compare(m.mapToItem(popup, 0, 0).x, lit[0].mapToItem(popup, 0, 0).x);
+                const text = collect(m, function (it) { return it.objectName === "contextText"; })[0];
+                verify(!text.truncated, "the meter's text is cut: " + text.text);
+                // it ends where the state column begins, less the row's gap
+                compare(m.mapToItem(popup, 0, 0).x + m.width + Theme.gaps.large, state.mapToItem(popup, 0, 0).x);
+                // and it is as high as its text and its bar
+                verify(m.height <= Theme.sizes.row - 2 * Theme.gaps.small);
+            }
+            // the rows keep their height, with a meter or not
+            const headers = named("rowHeader");
+            for (let i = 0; i < headers.length; i++) compare(headers[i].height, Theme.sizes.row);
+            // the detail ends before the meter's column in every row, in a row whose meter is empty as in one that has a number
+            const row1 = meterRow("c1");
+            const detail1 = collect(row1, function (it) { return it.objectName === "rowDetail"; })[0];
+            const meter1 = collect(row1, function (it) { return it.objectName === "rowContext"; })[0];
+            verify(detail1.mapToItem(popup, 0, 0).x + detail1.width + Theme.gaps.large <= meter1.mapToItem(popup, 0, 0).x + 0.5);
+            const row6 = meterRow("c6");
+            const detail6 = collect(row6, function (it) { return it.objectName === "rowDetail"; })[0];
+            const meter6 = collect(row6, function (it) { return it.objectName === "rowContext"; })[0];
+            compare(detail6.width, detail1.width, "the detail does not move when a context comes or goes");
+            compare(detail6.mapToItem(popup, 0, 0).x + detail6.width + Theme.gaps.large, meter6.mapToItem(popup, 0, 0).x);
+            // with usage off there is no column, and the detail has its room back
+            const narrow = detail1.width;
+            fake.usage.shown = false;
+            wait(50);
+            verify(collect(row6, function (it) { return it.objectName === "rowContext" && it.visible; }).length === 0);
+            compare(detail6.width, narrow + Theme.sizes.colContext + Theme.gaps.large, "narrow " + narrow);
+            fake.usage.shown = true;
+            wait(50);
+            // the project name and the account label are where they were
+            // (the project column holds the session's chip and the name: the name takes what the chip leaves)
+            verify(named("rowProject")[0].width > 100 && named("rowProject")[0].width <= Theme.sizes.colProject, "the project name is " + named("rowProject")[0].width);
+            compare(named("rowAccount")[0].width, Theme.sizes.colAccount);
+        }
+
+        function test_the_meters_text_and_bar_are_drawn_in_the_colour_of_their_level() {
+            fake.usage.entries = {
+                c1: usageEntry({ context_tokens: 160000 }),    // 80 %: muted
+                c2: usageEntry({ context_tokens: 162000 }),    // 81 %: waiting
+                c3: usageEntry({ context_tokens: 190000 }),    // 95 %: waiting
+                c4: usageEntry({ context_tokens: 192000 }),    // 96 %: error
+            };
+            show(root.popupScene);
+            const want = { c1: Theme.colors.textMuted, c2: Theme.colors.waiting, c3: Theme.colors.waiting, c4: Theme.colors.error };
+            for (const sid in want) {
+                const meter = collect(meterRow(sid), function (it) { return it.objectName === "rowContext"; })[0];
+                const text = collect(meter, function (it) { return it.objectName === "contextText"; })[0];
+                const fill = collect(meter, function (it) { return it.objectName === "contextFill"; })[0];
+                compare(String(text.color), String(want[sid]), sid);
+                compare(String(fill.color), String(want[sid]), sid);
+                compare(fill.height, Theme.sizes.meter);
+            }
+            const fill = collect(meterRow("c1"), function (it) { return it.objectName === "contextFill"; })[0];
+            const track = collect(meterRow("c1"), function (it) { return it.objectName === "contextTrack"; })[0];
+            compare(fill.width, Math.round(track.width * 0.8));
+            compare(track.width, Theme.sizes.colContext);
+        }
+
+        function test_a_size_without_a_window_has_no_bar() {
+            fake.usage.entries = { c1: usageEntry({ context_limit: undefined }) };
+            show(root.popupScene);
+            const meter = collect(meterRow("c1"), function (it) { return it.objectName === "rowContext"; })[0];
+            const text = collect(meter, function (it) { return it.objectName === "contextText"; })[0];
+            compare(text.text, "124k ctx");
+            compare(collect(meter, function (it) { return it.objectName === "contextTrack"; })[0].visible, false);
+            // the text is where it is with a bar: the height is the same
+            const withBar = usageEntry({});
+            fake.usage.entries = { c1: withBar };
+            wait(30);
+            compare(meter.height, meter.implicitHeight);
+        }
+
+        function test_the_meters_tooltip_is_plain_text_with_the_numbers() {
+            const entry = usageEntry({ model: "example-<b>model</b>" });
+            fake.usage.entries = { c1: entry };
+            show(root.popupScene);
+            const meter = collect(meterRow("c1"), function (it) { return it.objectName === "rowContext"; })[0];
+            compare(meter.tipText, "Context 124k of 200k (62%) · 1.8M tokens this session · model example-<b>model</b>");
+            const tip = findChild(meter, "contextTip");
+            verify(tip !== null, "the meter has a tooltip of its own");
+            compare(tip.contentItem.textFormat, Text.PlainText);
+        }
+
+        function openUsage() {
+            const found = collect(popup, function (it) { return it.objectName === "rowUsage" && it.visible; });
+            compare(found.length, 1, "open usage lines");
+            return found[0];
+        }
+
+        function test_the_opened_row_has_a_line_for_the_split_between_the_timeline_and_the_buttons() {
+            fake.entries = { c1: threeSegments() };
+            show(root.popupScene, "c1");
+            const row = meterRow("c1").parent;
+            const before = row.height;
+            compare(collect(popup, function (it) { return it.objectName === "rowUsage" && it.visible; }).length, 0, "no numbers, no line");
+            fake.usage.entries = { c1: usageEntry({}) };
+            wait(50);
+            const line = openUsage();
+            compare(line.text, "in 1.2M · out 84k · cache read 9.1M · cache write 310k");
+            verify(!line.truncated, "the split is cut: " + line.text);
+            compare(line.textFormat, Text.PlainText);
+            // it is under the timeline's strip and caption, at the dot's column, and the buttons are under it
+            const timeline = openTimeline();
+            const actions = collect(row, function (it) { return it.objectName === "rowActions"; })[0];
+            const box = line.parent;
+            compare(box.mapToItem(popup, 0, 0).x, named("rowDot")[0].mapToItem(popup, 0, 0).x);
+            compare(box.mapToItem(popup, 0, 0).y, timeline.mapToItem(popup, 0, 0).y + timeline.height + Theme.gaps.medium);
+            compare(actions.y - (box.y + box.height), Theme.gaps.small);
+            compare(row.height, before + box.height + Theme.gaps.small);
+            // a closed row has none
+            popup.selectedId = "";
+            wait(30);
+            compare(collect(popup, function (it) { return it.objectName === "rowUsage" && it.visible; }).length, 0);
+            compare(row.height, Theme.sizes.row);
+        }
+
+        function test_a_long_model_name_or_big_numbers_do_not_cut_the_line() {
+            fake.usage.entries = { c1: usageEntry({ total_tokens: { input: 987654321, output: 987654321, cache_read: 987654321, cache_write: 987654321 } }) };
+            show(root.popupScene, "c1");
+            const line = openUsage();
+            verify(!line.truncated, line.text);
+            verify(line.implicitWidth <= line.width);
+        }
+
+        function accountsSegments() {
+            return UsageLogic.accountSegments({ enabled: true, priced: true, currency: "$", sessions: [], accounts: [
+                { label: "Personal", color: "#ffe08a", sessions: 2, tokens: 3100000, cost_estimate: 4.2, cost_sessions: 2,
+                  total_tokens: { input: 2000000, output: 100000, cache_read: 9000000, cache_write: 1000000 } },
+                { label: "Work", color: "#5aa9e6", sessions: 1, tokens: 870000, cost_estimate: 1.5, cost_sessions: 1,
+                  total_tokens: { input: 800000, output: 60000, cache_read: 5000, cache_write: 10000 } },
+                { label: "Other", color: "#c8ced4", sessions: 1, tokens: 123456789, cost_estimate: 123.45, cost_sessions: 1,
+                  total_tokens: { input: 1, output: 1, cache_read: 1, cache_write: 1 } },
+            ] });
+        }
+
+        function test_the_totals_line_is_reserved_while_usage_is_on_and_the_numbers_moving_in_move_nothing() {
+            show(root.popupScene);
+            const footer = one("usageFooter");
+            compare(footer.visible, true, "reserved from the first frame");
+            compare(named("usageAccount").length, 0);
+            const before = popup.implicitHeight;
+            const recentY = one("recent").mapToItem(popup, 0, 0).y;
+            const servicesY = one("services").mapToItem(popup, 0, 0).y;
+            fake.usage.segments = accountsSegments();
+            wait(50);
+            const accounts = named("usageAccount");
+            compare(accounts.map(function (a) { return a.text; }), ["Personal 3.1M ≈ $4.20", "Work 870k ≈ $1.50", "Other 123M ≈ $123.45"]);
+            compare(accounts.map(function (a) { return String(a.color); }), ["#ffe08a", "#5aa9e6", "#c8ced4"]);
+            for (let i = 0; i < accounts.length; i++) {
+                verify(!accounts[i].truncated, accounts[i].text);
+                compare(accounts[i].textFormat, Text.PlainText);
+            }
+            // nothing under it moved, and the popup is as high as it was
+            compare(popup.implicitHeight, before);
+            compare(one("recent").mapToItem(popup, 0, 0).y, recentY);
+            compare(one("services").mapToItem(popup, 0, 0).y, servicesY);
+            // inside the card, at the dots' column, under the list and above the Recently finished line
+            const at = footer.mapToItem(popup, 0, 0);
+            compare(at.x, Theme.gaps.card);
+            compare(one("usageTitle").mapToItem(popup, 0, 0).x, named("rowDot")[0].mapToItem(popup, 0, 0).x);
+            verify(at.x + footer.childrenRect.x + footer.childrenRect.width <= popup.width - Theme.gaps.card, "the totals leave the card");
+            const list = one("sessionList").mapToItem(popup, 0, 0);
+            verify(at.y >= list.y + one("sessionList").height, "the totals start at " + at.y);
+            verify(at.y + footer.height <= recentY, "the totals run into the Recently finished line");
+            // gone only when usage is off (and then the popup is that line and its gap shorter), and not there with no session
+            fake.usage.shown = false;
+            wait(50);
+            compare(footer.visible, false);
+            compare(popup.implicitHeight, before - footer.implicitHeight - Theme.gaps.large);
+            fake.usage.shown = true;
+            wait(50);
+            compare(popup.implicitHeight, before);
+            show([]);
+            compare(footer.visible, false);
+        }
+
+        function test_the_totals_line_does_not_move_the_header_or_cut_it() {
+            fake.gpuText = "412 W · 18.2 GB · 64 °C";
+            fake.awayText = "2 need you · 2 errors · 3 finished · 4 ended since you last looked";
+            show(root.worstSummary);
+            const summary = one("headerSummary");
+            const gpu = one("gpuRow").mapToItem(popup, 0, 0);
+            const sum = summary.mapToItem(popup, 0, 0);
+            fake.usage.segments = accountsSegments();
+            wait(50);
+            compare(one("gpuRow").mapToItem(popup, 0, 0).x, gpu.x);
+            compare(one("gpuRow").mapToItem(popup, 0, 0).y, gpu.y);
+            compare(summary.mapToItem(popup, 0, 0).y, sum.y);
+            verify(!summary.truncated, summary.text);
+        }
+
+        function test_nothing_in_the_popup_is_drawn_with_a_size_or_a_colour_of_its_own() {
+            fake.usage.entries = { c1: usageEntry({}) };
+            fake.usage.segments = accountsSegments();
+            show(root.popupScene, "c1");
+            const sizes = [Theme.fonts.caption, Theme.fonts.secondary];
+            collect(popup, function (it) {
+                if (["contextText", "rowUsage", "usageTitle", "usageAccount", "usageSeparator"].indexOf(it.objectName) < 0) return false;
+                verify(sizes.indexOf(it.font.pixelSize) >= 0, it.objectName + " is " + it.font.pixelSize + " px");
+                return false;
+            });
         }
 
         // ---- pixel art stays on whole pixels ----
