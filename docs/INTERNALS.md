@@ -6,7 +6,7 @@ use the widget. It is here for when something looks wrong, or when you want to c
 
 Contents: [the hook](#the-hook), [the session file](#the-session-file), [events and states](#events-and-states),
 [subagents and open prompts](#subagents-and-open-prompts), [what clawd-status adds](#what-clawd-status-sessions-adds),
-[Go to session](#go-to-session), [Services](#services), [New session](#new-session),
+[History](#history), [Go to session](#go-to-session), [Services](#services), [New session](#new-session),
 [Programs the widget starts](#programs-the-widget-starts), [Agent teams](#agent-teams-and-the-meeting-room),
 [The office drawing](#the-office-drawing).
 
@@ -15,7 +15,9 @@ Contents: [the hook](#the-hook), [the session file](#the-session-file), [events 
 `bin/clawd-hook` reads one hook event from Claude Code on stdin and writes one file per session, through a temporary file
 and a rename. It always exits 0 and prints nothing, because the output of some hook events goes back into the session. It
 makes no network call. A run takes about 10 ms (`tests/bench_hook.sh` prints the median; the limit is 20 ms). Events of one
-session are serialised with a lock, so two hooks that overlap do not undo each other. `SessionEnd` deletes the file.
+session are serialised with a lock, so two hooks that overlap do not undo each other. `SessionEnd` deletes the file. On each
+change of state (and at the end of a session) it also appends one line to the session's [history](#history), in the same
+single `jq` call and without starting another program.
 
 The hook is registered for these 13 events: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure,
 PermissionRequest, PermissionDenied, Notification, SubagentStart, SubagentStop, Stop, StopFailure and SessionEnd.
@@ -132,6 +134,136 @@ shape) is skipped and left alone. `quiet` says whether the quiet file exists.
 `bin/clawd-status services [--gpu]` prints one line with the keys `services` (a list, one entry per service of
 `services.json`) and `gpu` (see [Services](#services)). Every probe has a time limit and gives empty values when it fails,
 so the command still exits 0.
+
+## History
+
+The session file is only the present. So that the popup can show a timeline of a session and what ended while you were away,
+`clawd-hook` also keeps a history, and `clawd-status history` reads it.
+
+### The history file
+
+`~/.local/state/clawd-panel/history/<session_id>.jsonl`: one file for each session, mode 0600, in a folder of mode 0700, one
+compact JSON object on each line, oldest first. The hook appends a line when the session's `state` changes (a new session
+counts: it has no earlier state), and when a session ends. It does not append for an event that leaves the state alone: a tool
+call that keeps the session `working`, a subagent that starts or stops, an `idle_prompt` on a session that is `done`, a
+compaction in the middle of a turn. The append is `printf >>` in the shell, under the session lock the hook already holds, so
+overlapping hooks append whole lines in the order in which they changed the session file.
+
+```json
+{"t":1797700123,"state":"waiting","activity":"none","detail":"Wants to run Bash: git push","project":"docs-site",
+ "account":{"label":"Personal","color":"#ffe08a"},"prev_detail":"Edit · index.md"}
+```
+
+| Field | Meaning |
+|---|---|
+| `t` | Epoch seconds of the change |
+| `state` | The new state: `ready`, `working`, `waiting`, `done` or `error`; or `ended` for the end of a session |
+| `activity`, `detail` | What the session file said at that moment (`none` and `Session ended` for an end). `detail` is one line of at most 80 characters, as in the session file |
+| `project` | The last part of the working folder (`Home` for your home folder): the session file's `project`, never the path |
+| `account` | `label` and `color`, as in the session file |
+| `prev_detail` | The detail the previous state ended with: `Edit · index.md` for a `working` that ends in `waiting`. Missing on the first line of a session. It is what names a working stretch (the last tool it used) |
+| `lost` | `true` on an `ended` line that the hook did not write (see below) |
+
+**Privacy.** A line holds no more than the session file already holds: no folder path (only its last part), no session id
+(the file name has it), no prompt text, and the details are the same cut, one-line tool commands. A command that is in a
+session file is therefore also in the history, for as long as the history keeps it (24 hours after the session ended).
+Nothing is sent anywhere.
+
+**Turning it off.** An empty file `~/.local/state/clawd-panel/no-history` (`$CLAWD_STATE_DIR/no-history`) makes the hook append
+nothing, and `clawd-status history` answer `{"enabled": false, ...}` without reading anything; the widget then shows no
+timeline and no Recently finished line. Removing the file turns it on again. Nothing is deleted when it is created: the files
+already there stay until they age out (the clean-up is switched off with the history: they only age out once it is on again),
+or until you remove the folder.
+
+**What the end of a session looks like.** `SessionEnd` appends `{"state":"ended","detail":"Session ended",...}` and then
+deletes the session file. A session whose process died without a SessionEnd (a killed terminal, a crash) is dropped by
+`clawd-status sessions`, which then appends `{"state":"ended","detail":"Session closed without ending","lost":true,...}`
+(only when it has a history file that does not already end with an `ended` line, and with the history on). `clawd-status history`
+does the same for a file whose session has no session file at all and no end. A session id that is used again (a resumed
+session) goes on in the same file after its `ended` line: the newest life, the lines after the last `ended` line, is what is
+shown for a live session.
+
+### clawd-status history
+
+`bin/clawd-status history [--since <epoch>] [<session_id>]` prints one line. The widget runs it when the popup opens and every
+15 s while it is open, and never while it is closed (`sessions` does not read the history at all, so the once-a-second poll
+costs what it did).
+
+```json
+{"enabled":true,"now":1797700500,"since":1797614100,
+ "live":[{"session_id":"0d2f…","project":"docs-site","account":{"label":"Personal","color":"#ffe08a"},"started_at":1797697500,
+          "clipped":false,
+          "segments":[{"state":"ready","from":1797697500,"to":1797697540,"detail":"New session"},
+                      {"state":"working","from":1797697540,"to":1797699000,"detail":"Edit · index.md"},
+                      {"state":"waiting","from":1797699000,"to":null,"detail":"Wants to run Bash: npm publish"}],
+          "totals":{"ready":40,"working":1460,"waiting":1500,"done":0,"error":0}}],
+ "ended":[{"session_id":"7c1e…","project":"blog","account":{"label":"Personal","color":"#ffe08a"},"final_state":"done",
+           "detail":"Finished · 12 m 3 s","ended_at":1797700020,"started_at":1797697560,"duration_s":2460,"working_s":1500,
+           "waiting_s":120,"lost":false}],
+ "ended_count":1}
+```
+
+- **enabled:** false while `no-history` exists; then `live` and `ended` are empty and nothing was read or changed.
+- **now, since:** the script's clock, and the start of the window: `--since`, by default 24 h before now
+  (`$CLAWD_HISTORY_TTL` seconds, 86400).
+- **live:** every session that has a session file and a history that does not end with an `ended` line and has at least one
+  state line, oldest start first. (A live session with no history file is not there.) Of its newest life:
+  - **segments:** the consecutive stretches of one state, `{state, from, to, detail}`, from `since` on (one that began before
+    it is cut to start there). `to` is `null` for the one that goes on. Neighbours of one state are one segment. A `working`
+    segment's `detail` is the last thing it did (the `prev_detail` of the line that ended it), every other one's the detail it
+    began with, in plain text, one line, at most 80 characters. At most `$CLAWD_HISTORY_MAX_SEGMENTS` (48, never below 2)
+    segments are returned: when there are more, the oldest ones become one `{"state":"mixed","from","to","detail":"<n> earlier
+    changes","n":<n>}`.
+  - **totals:** seconds spent in each state over the same window, counted before that merge, up to `now` for the open one.
+  - **clipped:** the life began before `since`.
+- **ended:** the sessions whose newest life ended at or after `since`, newest first, at most 50 (`ended_count` is how many there
+  are). `final_state` is the state before the end, `detail` that state's text, `duration_s` the time from the first line of the
+  life to the end, `working_s` and `waiting_s` the time in those states, `lost` whether the hook never wrote the end.
+- **A session id:** with `<session_id>` only that session is looked at, and nothing is written (no clean-up, no end marker; a
+  file with no session and no end is reported as ended but not changed). An id that is not `[A-Za-z0-9_-]{1,128}`, a `--since`
+  that is not a whole number, or another argument is a usage error (exit 2). The data can never make it fail: it exits 0 and
+  prints one line, with an empty document when `jq` could not run.
+
+### Retention and clean-up
+
+A full look (no session id) does the housekeeping, so that the files stay small:
+
+| What | When | What happens |
+|---|---|---|
+| An ended session | its newest `ended` line is more than 24 h old (`$CLAWD_HISTORY_TTL`) and it has no session file | the file is deleted |
+| No session file and no `ended` line | its newest state line is more than 24 h old | the file is deleted |
+| The same, younger | | the file gets an `ended` line with `lost: true` at `now`, and the session shows as ended |
+| Nothing readable | no line that parses as a state, and no session file | the file is deleted (one that a live session owns stays) |
+| An over-long file | more than 500 lines (`$CLAWD_HISTORY_MAX_LINES`), blank and damaged ones counting | cut to its last 500, through a temporary file and `mv`, while holding the session's lock (the hook's); if the lock is held for more than 2 s the cut waits for the next look |
+| Anything else in the folder | a name that is not `<session id>.jsonl`, a link, a folder | never touched |
+
+A line that does not parse as a JSON object with a number `t` and one of the five states (or `ended`) is skipped, and a time
+that goes back is raised to the one before it, so a damaged file or a clock that moved gives a shorter timeline, never an error. A
+live session keeps its file however old it is: only the last 500 lines are kept. Because the trim is by line, the start of a
+very long session can be lost: its duration is then counted from the oldest line that is left.
+
+### The widget
+
+`Backend.qml` runs `clawd-status history` when the popup opens (whatever Quiet mode says), then every 15 seconds while it is open
+and Quiet mode is off, and never while it is closed. A history that says `enabled: false` stops that timer until the popup is
+next opened. `package/contents/code/history.mjs` does the rest (it has the tests in `tests/history.test.mjs`):
+
+- **The strip** (`Timeline.qml`): the segments laid out over the row's width in whole pixels, each as wide as its share of the
+  time and at least 3 pixels (`sizes.timelineMin`); what the narrow ones take extra comes off the widest. The open segment ends
+  at the document's `now`. The strip is 8 pixels high (`sizes.timeline`) in the state colours of the theme (a `mixed` segment in
+  `cardBorder`), without animation. Its line of text is `Working 12 m · waiting 1 m · finished 4 m ago`: the script's totals
+  for working, waiting and error, and `finished … ago` while the session is done. The tooltip of the segment under the pointer is
+  `Working 14:02–14:14 · Edit · index.md` (local time, `–now` for the open one, the seconds for one shorter than a minute).
+- **Recently finished** (`Recent.qml`): `<n> sessions ended in the last 24 h`, always one line of 32 px while the history is on,
+  so the Services section does not move as sessions end; opened, one row of 32 px for each, at most four visible. The rows are
+  a ListModel updated in place by session id.
+- **While you were away:** `Backend.closedAt` is the time (the widget's own memory, no file) the popup was last closed. Opened
+  more than 600 seconds later, the answer to the opening's history read is turned into `1 needs you · 2 finished · 1 ended since
+  you last looked` (`awaySummary`) and shown in the header's second line for 15 seconds. It counts sessions: `needs you` those
+  that are waiting now and began to wait after the time you left, `error` and `finished` those that entered that state
+  after it, `ended` those whose end is after it.
+- A row has the same height with or without a timeline to show (the strip and its line are reserved while the history is on), so
+  an answer that arrives after the row was opened moves nothing. With the history off the row has neither.
 
 ## Go to session
 
@@ -301,6 +433,8 @@ takes up to 126 s). After that it gives up: the buttons are enabled again and th
 `Render server: no answer after 150 s` (the service's name). A result that arrives later is ignored.
 
 **How often the widget asks.** Sessions: every second while the popup is open, every 2 seconds while it is closed.
+The history: once when the popup opens, then every 15 seconds while it is open and Quiet mode is off, never while it is closed
+(see [History](#history)).
 Services: every 5 seconds with the GPU while the popup is open, every 30 seconds without it while it is closed, every 60
 seconds without it in quiet mode. Opening the popup polls at once. A Start or Stop is followed by another look after 3
 seconds.

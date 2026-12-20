@@ -3,8 +3,8 @@
 
     python3 tools/make_screenshots.py [scene ...]
 
-Scenes: popup (popup.png, new-session.png, confirm.png), header (header.png), office (office.gif), stations (stations.png), sky (sky.png),
-panel (panel-icon.png, panel-icon.gif), poses (poses.png). With no argument every scene is rendered.
+Scenes: popup (popup.png, new-session.png, confirm.png), history (history.png), header (header.png), office (office.gif), stations
+(stations.png), sky (sky.png), panel (panel-icon.png, panel-icon.gif), poses (poses.png). With no argument every scene is rendered.
 
 How it works. A temporary folder gets a copy of package/contents (ui, code, images) with a paths.js that points `binDir`
 at tools/screenshots/fakebin, whose scripts print canned JSON instead of reading ~/.local/state/clawd-panel or running
@@ -99,6 +99,66 @@ POPUP_SESSIONS = [
     session("demo-sketchbook", "sketchbook", "Personal", "done", "Finished · 3 m 40 s", 260),
     session("demo-my-project", "my-project", "Work", "done", "Finished · 6 m 12 s", 1500),  # 10 minutes done: idle
 ]
+
+# The history of the popup's six sessions, as `clawd-status history` would say it: every session's timeline (seconds before NOW
+# in `h`), and five sessions that ended in the last 24 hours. Each timeline ends in the state the session is in (the `since` of
+# POPUP_SESSIONS), so the picture agrees with the rows above it.
+def h(state, start, end, detail):
+    """A segment from `start` to `end` seconds before NOW (None: it goes on)."""
+    return {"state": state, "from": NOW - start, "to": None if end is None else NOW - end, "detail": detail}
+
+
+def timeline(sid, project, account, segments):
+    totals = {"ready": 0, "working": 0, "waiting": 0, "done": 0, "error": 0}
+    for seg in segments:
+        totals[seg["state"]] += (NOW if seg["to"] is None else seg["to"]) - seg["from"]
+    return {"session_id": sid, "project": project, "account": {"label": account, "color": ACCOUNTS[account]},
+            "started_at": segments[0]["from"], "clipped": False, "segments": segments, "totals": totals}
+
+
+HISTORY_LIVE = [
+    timeline("demo-docs-site", "docs-site", "Personal", [
+        h("ready", 3000, 2960, "New session"), h("working", 2960, 1500, "Edit · index.md"),
+        h("waiting", 1500, 1440, "Wants to run Bash: git add ."), h("working", 1440, 900, "Bash · npm run build"),
+        h("waiting", 900, 897, "Wants to run Bash: npm test"), h("working", 897, 134, "Bash · npm test"),
+        h("waiting", 134, None, "Wants to run Bash: npm publish")]),
+    timeline("demo-api-server", "api-server", "Work", [
+        h("ready", 5400, 5360, "New session"), h("working", 5360, 3000, "Edit · routes.py"),
+        h("waiting", 3000, 2760, "Wants to run Bash: pytest"), h("working", 2760, 1200, "Bash · pytest -q"),
+        h("done", 1200, 95, "Finished · 22 m 40 s"), h("working", 95, None, "waiting on 3 subagents")]),
+    timeline("demo-blog", "blog", "Personal", [
+        h("ready", 2400, 2380, "New session"), h("working", 2380, 700, "Edit · index.md"),
+        h("done", 700, 48, "Finished · 27 m 50 s"), h("working", 48, None, "Edit · index.md")]),
+    timeline("demo-sandbox", "sandbox", "Work", [
+        h("ready", 1000, 980, "New session"), h("working", 980, 400, "Read · README.md"),
+        h("done", 400, 12, "Finished · 9 m 40 s"), h("working", 12, None, "Read · README.md")]),
+    timeline("demo-sketchbook", "sketchbook", "Personal", [
+        h("ready", 1940, 1900, "New session"), h("working", 1900, 260, "Edit · palette.json"), h("done", 260, None, "Finished · 3 m 40 s")]),
+    timeline("demo-my-project", "my-project", "Work", [
+        h("ready", 4050, 4000, "New session"), h("working", 4000, 1500, "Bash · npm test"), h("done", 1500, None, "Finished · 6 m 12 s")]),
+]
+
+
+def ended(sid, project, account, final_state, ended_ago, duration, working, waiting, detail, lost=False):
+    return {"session_id": sid, "project": project, "account": {"label": account, "color": ACCOUNTS[account]}, "final_state": final_state,
+            "detail": detail, "ended_at": NOW - ended_ago, "started_at": NOW - ended_ago - duration, "duration_s": duration,
+            "working_s": working, "waiting_s": waiting, "lost": lost}
+
+
+HISTORY_ENDED = [
+    ended("old-blog", "blog", "Personal", "done", 480, 2460, 1500, 120, "Finished · 12 m 3 s"),
+    ended("old-api-server", "api-server", "Work", "error", 5700, 11520, 8100, 600, "Error · rate_limit"),
+    ended("old-sandbox", "sandbox", "Work", "working", 10800, 1260, 1100, 0, "Edit · notes.md", lost=True),
+    ended("old-sketchbook", "sketchbook", "Personal", "done", 32400, 7500, 5200, 900, "Finished · 4 m 8 s"),
+    ended("old-docs-site", "docs-site", "Work", "done", 79200, 2880, 2000, 300, "Finished · 7 m 30 s"),
+]
+
+
+def history_document(live=None, ended_list=None, enabled=True):
+    return {"enabled": enabled, "now": NOW, "since": NOW - 86400, "live": HISTORY_LIVE if live is None else live,
+            "ended": HISTORY_ENDED if ended_list is None else ended_list,
+            "ended_count": len(HISTORY_ENDED if ended_list is None else ended_list)}
+
 
 # The header at its busiest: every state at once (twelve sessions, projects repeat across accounts), so the summary is as
 # long as it gets: "2 need you · 1 error · 4 working · 3 finished · 2 idle".
@@ -292,6 +352,7 @@ def sans_font():
 def scene_popup(stage, qml):
     stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
     stage.write_fake("services.json", json.dumps(SERVICES))
+    stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
     stage.write_fake("profiles.txt", "\n".join(PROFILES) + "\n")
     (stage.fake / "service").mkdir()
     (stage.fake / "service" / "stop-render.out").write_text("busy 3\n")
@@ -310,6 +371,20 @@ def scene_popup(stage, qml):
     # confirm.png: the Services section with the question under it
     _, sy, _, sh = geometry(log, "services")
     magick(stage.out / "confirm-raw.png", "-crop", f"852x{sh + 28}+0+{sy - 14}", "+repage", IMAGES / "confirm.png")
+
+
+def scene_history(stage, qml):
+    """history.png: the session list with the first row opened (its timeline) and the Recently finished list opened."""
+    stage.write_fake("sessions.json", json.dumps(document(POPUP_SESSIONS), ensure_ascii=False))
+    stage.write_fake("services.json", json.dumps(SERVICES))
+    stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
+    stage.configure(selected="demo-docs-site")
+    log = stage.run_qml(qml, "history")
+    matte(stage.out / "history-raw", stage.out / "history-raw.png")
+    _, top, _, _ = geometry(log, "list")
+    _, y, _, h = geometry(log, "recent")
+    bottom = y + h
+    magick(stage.out / "history-raw.png", "-crop", f"852x{bottom - top + 20}+0+{top - 8}", "+repage", IMAGES / "history.png")
 
 
 def configure_scenario(stage):
@@ -429,12 +504,14 @@ def scene_header(stage, qml):
     font = sans_font()
     strips = []
     # (Keep open and Quiet on?, file name, caption, the sessions)
-    for pinned, name, caption, sessions in (
-            (False, "header-off", "Normal", POPUP_SESSIONS),
-            (True, "header-on", "Keep open and Quiet switched on (Quiet hides the GPU line)", POPUP_SESSIONS),
-            (False, "header-long", "Every state at once, with the GPU line: the summary is never cut", WORST_SESSIONS)):
+    for pinned, name, caption, sessions, away in (
+            (False, "header-off", "Normal", POPUP_SESSIONS, False),
+            (True, "header-on", "Keep open and Quiet switched on (Quiet hides the GPU line)", POPUP_SESSIONS, False),
+            (False, "header-long", "Every state at once, with the GPU line: the summary is never cut", WORST_SESSIONS, False),
+            (False, "header-away", "Opened after 20 minutes away: what changed, for 15 seconds", POPUP_SESSIONS, True)):
         stage.write_fake("sessions.json", json.dumps(document(sessions, quiet=pinned), ensure_ascii=False))
-        stage.configure(pinned=pinned, name=name)
+        stage.write_fake("history.json", json.dumps(history_document(), ensure_ascii=False))
+        stage.configure(pinned=pinned, name=name, away=away, now=NOW)
         stage.run_qml(qml, "header")
         matte(stage.out / name, stage.out / f"{name}.png")
         strip = stage.root / f"{name}-strip.png"
@@ -452,6 +529,7 @@ def scene_poses(stage, qml):
 
 SCENES = {
     "popup": scene_popup,
+    "history": scene_history,
     "header": scene_header,
     "office": scene_office,
     "stations": scene_stations,
