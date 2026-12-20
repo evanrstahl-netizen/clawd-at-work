@@ -446,7 +446,7 @@ open writes its file again at its next event.
   (`inferred: approved`). For any other tool (a web fetch, an MCP call, an agent) there is nothing to see, so the session stays
   `waiting` until the tool ends; Edit and Write end within milliseconds anyway. A command that starts within about two seconds
   of the prompt (approved at once by another hook) is not seen either. If you interrupt the approved command, the session goes
-  back to `waiting` (the hook's word) until its next event. A parallel command with exactly the same text, or for a long command
+  back to `waiting` (the hook's word) until its next event. A parallel command with the same text (blanks folded), or for a long command
   the same first 60 characters, would pass for it.
 - **An Esc interrupt fires no Stop.** If a Bash command was running, `clawd-status` notices a minute later that its shell is
   gone and shows the session as `idle` (`inferred: interrupted`). An interrupt at any other time (Claude writing, an MCP

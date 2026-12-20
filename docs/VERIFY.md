@@ -10,7 +10,7 @@ services. Everything that needs a real Plasma desktop is listed at the end, unde
 python3 -m unittest discover tests     # the scripts in bin/, the installer, and the widget's QML (see below)
 node --test tests/                     # the widget's pure logic
 tests/bench_hook.sh                    # median run time of the hook; it must stay under 20 ms
-tests/bench_status.sh                  # median run time of `clawd-status sessions`: steady state, three sessions corrected, 63 child shells
+tests/bench_status.sh                  # median run time of `clawd-status sessions`: steady state, three sessions corrected, 63 child shells, a 120 KB command
 /usr/lib/qt6/bin/qmllint package/contents/ui/*.qml     # the Qt 6 linter; plain `qmllint` may be Qt 5
 ```
 
@@ -49,7 +49,11 @@ tested on the real shape. They cover:
   a grandchild; a **sibling that shares the first word or the beginning** (`cd /repo && pytest` beside `cd /repo && rm -rf build`,
   `git log` beside `git push --force`, `make` beside `make test`); a command cut by the hook (the 60 shown characters, the
   20-character minimum); blanks, tabs and line breaks; quotes (`'"'"'`), a command that starts with one; command lines of another shape (no
-  `&& eval '`, no end, an earlier `eval`, an unterminated quote, bytes that are not text, a name that is not a shell's); a prompt
+  `&& eval '`, no end, an earlier `eval`, an unterminated quote, another tail than ` && pwd -P >| <file>`, the script in another
+  argument than the third, bytes that are not text, a name that is not a shell's); a command that holds a ` < /dev/null` of
+  its own, and a sibling whose command makes the first one look like the prompt's; a prompt that ends in a literal `…`
+  (cut only at exactly 80 characters); a 120 KB command line (no time lost); a list of 50,000 children; a hold file that is a
+  pipe or a link; a prompt
   for another tool or without a command; a subagent's prompt; children listed by another thread; more than 64 children;
 - an interrupted Bash tool (the 59 and 60 second edges, a child of this turn, an older child, an older shell, a dead child, no
   `turn_started`, a turn or a file from the future, subagents, a pending Stop, every other tool) and the `stale` marker (the 599,

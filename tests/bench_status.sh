@@ -1,5 +1,5 @@
 #!/bin/bash
-# Median wall time of `clawd-status sessions` over 30 runs, in ms, in two set-ups. Both use throwaway state and config
+# Median wall time of `clawd-status sessions` over 30 runs, in ms, in four set-ups. Both use throwaway state and config
 # folders; the real ones are never touched.
 #   1. 5 live session files, nothing to correct (the steady state). The sessions belong to this script's own process, so
 #      none of them is pruned.
@@ -9,6 +9,9 @@
 #   3. The same two questions asked of a process with 63 children that are all shells (the most clawd-status looks into: it
 #      says nothing about a process with more than 64), none of them the command: every child's start time and command line
 #      is read. Not a case that happens; the bound that makes sure it stays cheap.
+#   4. The approved prompt of a command that is 120 KB long (a script pasted into the command): the command line is cut at its
+#      end and compared on its first 60 characters. Bash's pattern removal takes time with the square of the length when its
+#      pattern is not there, so each is guarded; this line is what notices an unguarded one.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -96,3 +99,15 @@ write_session 2 working bash "Bash · sleep 300" 300 $((EPOCHSECONDS - 300)) "$m
 touch -d "@$((EPOCHSECONDS - 100))" "$CLAWD_STATE_DIR/sessions/00000000-0000-4000-8000-000000000002.json"
 "$root/bin/clawd-status" sessions | jq -e '(.sessions | length) == 2 and ([.sessions[] | has("state_source")] | any | not)' > /dev/null
 measure "63 child shells, none of them the command"
+
+# set-up 4. One shell whose command line carries a command of 120 KB; the prompt shows the beginning of it.
+rm -f "$CLAWD_STATE_DIR"/sessions/* "$CLAWD_STATE_DIR"/sessions/.*.lock
+rm -rf "$CLAWD_STATE_DIR/approved"
+big=$(head -c 120000 /dev/zero | tr '\0' x)
+bash -c "true && eval 'echo $big; sleep 20' < /dev/null && pwd -P >| /dev/null" > /dev/null &
+bg+=($!)
+sleep 0.5
+prompt="Wants to run Bash: echo ${big:0:55}"$'\u2026'
+write_session 1 waiting none "$prompt" 20 null "$me" "$my_start"
+"$root/bin/clawd-status" sessions | jq -e '[.sessions[] | .inferred] == ["approved"]' > /dev/null
+measure "a 120 KB command line, approved"

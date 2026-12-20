@@ -842,14 +842,17 @@ class Overlay(StatusCase):
                 self.proc.add(5001, tick(T0 - 50), parent=SPID, args=wrapper(other))
                 self.assertEqual(self.one()["state"], state)
 
-    def test_a_cut_prompt_needs_20_characters_to_compare(self):
-        for length, state in ((19, "waiting"), (20, "working")):
-            with self.subTest(length=length):
+    def test_only_a_detail_of_the_length_the_hook_cuts_to_is_a_cut_one(self):
+        # the hook cuts a longer detail to 79 characters and an ellipsis: 80 in all, and no other length is a cut
+        for length, other, state in ((79, "a" * 59 + "\u2026", "working"), (79, "a" * 59 + "bc", "waiting"),
+                                     (81, "a" * 61 + "\u2026", "working"), (81, "a" * 61 + "bc", "waiting"),
+                                     (80, "a" * 60 + "bc", "working"), (80, "a" * 59, "waiting"), (80, "a" * 60, "working")):
+            with self.subTest(length=length, other=other[-3:]):
                 self.forget()
-                prefix = "a" * length
-                self.put(state="waiting", activity="none", detail=f"Wants to run Bash: {prefix}…", since=T0 - 100,
-                         waiting_agent="")
-                self.proc.add(5001, tick(T0 - 50), parent=SPID, args=wrapper(prefix + "bcdef"))
+                detail = "Wants to run Bash: " + "a" * (length - len("Wants to run Bash: ") - 1) + "\u2026"
+                self.assertEqual(len(detail), length)
+                self.put(state="waiting", activity="none", detail=detail, since=T0 - 100, waiting_agent="")
+                self.proc.add(5001, tick(T0 - 50), parent=SPID, args=wrapper(other))
                 self.assertEqual(self.one()["state"], state)
 
     def test_blanks_and_line_breaks_are_folded_as_the_hook_folds_them(self):
@@ -907,6 +910,188 @@ class Overlay(StatusCase):
         self.proc.add(5001, tick(T0 - 50), parent=SPID, args=good)
         (self.proc.root / "5001" / "cmdline").write_bytes(raw)
         self.assertUnchanged(self.one(), "waiting")
+
+    def test_the_end_of_the_command_is_the_wrappers_own_and_the_last_one(self):
+        # a command that holds ` < /dev/null` after a quote is written '"'"' < /dev/null...: the first end is inside it
+        prompt = "echo a'\"'\""
+        sibling = "echo a' < /dev/null; rm -rf build"
+        self.assertIn("' < /dev/null", wrapper(sibling)[2].split("&& eval ")[1].rsplit("' < /dev/null", 1)[0])
+        self.ask(prompt)
+        self.run_bash(sibling, tick(T0 - 50))
+        self.assertUnchanged(self.one(), "waiting")                    # (a) a sibling stopping early must not match
+        self.forget()
+        for command in ("echo 'x' < /dev/null", "grep -c 'a' < /dev/null; echo done", "cat < /dev/null' < /dev/null", prompt):
+            with self.subTest(command=command):                         # (b) the real command is still recognised
+                self.forget()
+                self.ask(command)
+                self.run_bash(command, tick(T0 - 50))
+                self.assertEqual(self.one()["state"], "working")
+
+    def test_the_tail_after_the_command_has_to_be_the_wrappers_own(self):
+        good = wrapper("git push origin main")
+        script = good[2]
+        tail = "' < /dev/null && pwd -P >| /tmp/claude-1a2b-cwd"
+        assert script.endswith(tail)
+        shapes = {
+            "another redirection": script[:-len(tail)] + "' < /dev/null && echo done",
+            "no pwd": script[:-len(tail)] + "' < /dev/null",
+            "another file argument": script[:-len(tail)] + "' < /dev/null && pwd -P >| /tmp/a b",
+            "a quote in the file": script[:-len(tail)] + "' < /dev/null && pwd -P >| /tmp/a'b",
+            "no file": script[:-len(tail)] + "' < /dev/null && pwd -P >| ",
+            "more after the file": script + " && rm -rf /tmp/x",
+        }
+        self.ask()
+        for label, text in shapes.items():
+            with self.subTest(label):
+                self.forget()
+                self.proc.add(5001, tick(T0 - 50), parent=SPID, args=[good[0], "-c", text])
+                self.assertUnchanged(self.one(), "waiting")
+        self.forget()
+        self.proc.add(5001, tick(T0 - 50), parent=SPID, args=good)       # and the real one
+        self.assertEqual(self.one()["state"], "working")
+
+    def test_only_the_third_argument_is_the_script(self):
+        good = wrapper("git push origin main")
+        script = good[2]
+        cut = script.index("&& eval '")
+        shapes = {
+            "the script as a fourth argument": [good[0], "-c", "true", script],
+            "the script in two arguments": [good[0], "-c", script[:cut], script[cut:]],
+            "another option": [good[0], "-lc", script],
+            "no option": [good[0], script],
+            "the option last": [good[0], script, "-c"],
+        }
+        self.ask()
+        for label, args in shapes.items():
+            with self.subTest(label):
+                self.forget()
+                self.proc.add(5001, tick(T0 - 50), parent=SPID, args=args)
+                self.assertUnchanged(self.one(), "waiting")
+
+    def test_a_literal_ellipsis_ends_a_prompt_that_was_not_cut(self):
+        # the hook cuts a detail to 80 characters with an ellipsis; a short command that ends in one is just that command
+        asked = "echo hello there fri…"
+        self.assertLess(len(shown(asked)), 80)
+        for other, state in (("echo hello there fri; rm -rf build", "waiting"), ("echo hello there fri", "waiting"),
+                             ("echo hello there fri…", "working"), ("echo hello there fri… and more", "waiting")):
+            with self.subTest(other=other):
+                self.forget()
+                self.ask(asked)
+                self.proc.add(5001, tick(T0 - 50), parent=SPID, args=wrapper(other))
+                self.assertEqual(self.one()["state"], state)
+        # a detail of any other length that ends in one is no different: only 80 characters is a cut
+        long = "echo " + "a" * 100
+        self.assertEqual(len(shown(long)), 80)
+        for other, state in ((long, "working"), (long + "b", "working"), ("echo " + "a" * 40, "waiting")):
+            with self.subTest(cut=other[:12], length=len(other)):
+                self.forget()
+                self.ask(long)
+                self.proc.add(5001, tick(T0 - 50), parent=SPID, args=wrapper(other))
+                self.assertEqual(self.one()["state"], state)
+
+    def test_a_hold_file_that_is_not_a_plain_file_is_never_opened(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        folder = self.state / "approved"
+        folder.mkdir()
+        elsewhere = self.tmp / "elsewhere"
+        for kind in ("fifo", "symlink", "dangling symlink", "directory"):
+            with self.subTest(kind):
+                shutil.rmtree(folder / SID, ignore_errors=True)
+                (folder / SID).unlink(missing_ok=True)
+                elsewhere.unlink(missing_ok=True)
+                if kind == "fifo":
+                    os.mkfifo(folder / SID)
+                elif kind == "symlink":
+                    elsewhere.write_text(self.remembered(first=T0 - 3, seen=T0 - 3))
+                    (folder / SID).symlink_to(elsewhere)
+                elif kind == "dangling symlink":
+                    (folder / SID).symlink_to(elsewhere)
+                else:
+                    (folder / SID).mkdir()
+                # with the shell there it is told so, and nothing is written through the link or into the pipe
+                done = self.run_status("sessions", now=T0, CLAWD_PROC_DIR=str(self.proc.root))
+                self.assertEqual((done.returncode, done.stderr), (0, b""))
+                self.assertEqual(json.loads(done.stdout)["sessions"][0]["state"], "working")
+                self.assertEqual(elsewhere.read_text() if kind == "symlink" else None,
+                                 self.remembered(first=T0 - 3, seen=T0 - 3) if kind == "symlink" else None)
+                self.assertFalse(elsewhere.exists() and kind == "dangling symlink")
+                # and with no shell, a hold that is not a plain file holds nothing (and does not hang the poll)
+                self.proc.remove(5001)
+                done = self.run_status("sessions", now=T0 + 1, CLAWD_PROC_DIR=str(self.proc.root))
+                self.assertEqual((done.returncode, done.stderr), (0, b""))
+                self.assertEqual(json.loads(done.stdout)["sessions"][0]["state"], "waiting")
+                self.run_bash("git push origin main", tick(T0 - 50))
+
+    def test_a_list_of_children_is_not_read_to_the_end(self):
+        listing = self.proc.root / str(SPID) / "task" / str(SPID) / "children"
+        for label, text in (("fifty thousand", " ".join(str(10_000 + n) for n in range(50_000)) + " "),
+                            ("a single huge word", "1" * 400_000), ("sixty-five", " ".join(str(6000 + n) for n in range(65)) + " ")):
+            with self.subTest(label):
+                self.reset()
+                self.forget()
+                self.ask("make")
+                self.run_bash("make", tick(T0 - 40))
+                listing = self.proc.root / str(SPID) / "task" / str(SPID) / "children"
+                listing.write_text(text + "5001 ")
+                started = time.monotonic()
+                self.assertUnchanged(self.one(), "waiting")
+                self.assertLess(time.monotonic() - started, 1.5, label)
+
+    def test_a_working_session_is_not_judged_on_a_list_that_is_too_long(self):
+        self.busy()
+        (self.proc.root / str(SPID) / "task" / str(SPID) / "children").write_text(" ".join(str(10_000 + n) for n in range(50_000)))
+        started = time.monotonic()
+        self.assertUnchanged(self.one(), "working")
+        self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_the_second_check_of_the_process_on_the_interrupted_and_stale_paths(self):
+        # the pid changes hands between the look at the process and the verdict (the list of children is a pipe, written
+        # after the stat line is rewritten): nothing may be reported, though no child of this turn is there
+        for label, fields, state in (("a Bash tool", dict(), "idle"),
+                                     ("thinking", dict(detail="Thinking", activity="think", mtime=T0 - 900), "working")):
+            for swap in (True, False):
+                with self.subTest(label, pid_changes_hands=swap):
+                    self.reset()
+                    self.busy(**fields)
+                    listing = self.proc.root / str(SPID) / "task" / str(SPID) / "children"
+                    stat_file = self.proc.root / str(SPID) / "stat"
+                    listing.unlink()
+                    os.mkfifo(listing)
+
+                    def feed():
+                        with open(listing, "w") as pipe:
+                            if swap:
+                                stat_file.write_text(stat_line(SPID, "claude", "S", 1, self.claude_start + 1))
+                            pipe.write(f"{MCP_PID} ")
+
+                    worker = threading.Thread(target=feed)
+                    worker.start()
+                    try:
+                        got = self.one()
+                    finally:
+                        worker.join(10)
+                    if swap:
+                        self.assertUnchanged(got, "working")
+                    elif state == "idle":
+                        self.assertEqual((got["state"], got["inferred"]), ("idle", "interrupted"))
+                    else:
+                        self.assertIs(got.get("stale"), True)
+
+    def test_a_command_line_of_120_kilobytes_is_read_in_a_blink(self):
+        command = "echo " + "x" * 120_000
+        self.ask(command)
+        self.run_bash(command, tick(T0 - 50))
+        started = time.monotonic()
+        self.assertEqual(self.one()["state"], "working")
+        self.assertLess(time.monotonic() - started, 1.5)
+        # the same with an end that is not the wrapper's: nothing to find, and no time lost looking
+        self.forget()
+        script = wrapper(command)[2]
+        self.proc.add(5001, tick(T0 - 50), parent=SPID, args=["/usr/bin/zsh", "-c", script.rsplit("' < /dev/null", 1)[0]])
+        started = time.monotonic()
+        self.assertUnchanged(self.one(), "waiting")
+        self.assertLess(time.monotonic() - started, 1.5)
 
     def test_a_blank_or_control_character_the_hook_would_have_folded_is_no_evidence(self):
         # a hand-made or damaged file: a tab or a line break in the detail must neither match nor break the fields

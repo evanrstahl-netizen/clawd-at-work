@@ -187,15 +187,23 @@ it, and never stops the script or the other sessions.
 | **stale** | state `working` otherwise | the hook last wrote the file 600 s ago or more (3600 s when the tool in flight is neither Bash nor a quick one such as Read or Edit: an MCP call, an agent); the same test of children | the state as the hook wrote it, plus `stale` |
 
 **How the approved rule compares the command.** The prompt's detail holds the command as the hook wrote it: line breaks and
-blanks folded into single spaces, the whole detail cut to 80 characters with an `…` at the end when it was longer. From a
-child's command line (`<shell> -c "<setup> && eval '<command>' < /dev/null && pwd -P >| <file>"`, as captured; the
-tests carry the real setup text of both shells) the script takes what follows the first `&& eval '` up to the first
-`' < /dev/null`, turns each `'"'"'` back into `'`, and folds its blanks and control characters into single spaces. If the
-prompt was not cut, the two must be equal. If it was cut, the child's command must begin with what is shown, and at least 20
-characters of it are needed (the hook shows 60, so a shorter beginning is only a hand-made file). A command line of any
-other shape (no `&& eval '`, no end for the command, a name that is not a shell's, bytes that make it another text) gives no
-match. The only sibling this lets through is one running *the same text*, or, for a long command, the same first 60
-characters, which the prompt cannot tell apart from the real one.
+blanks folded into single spaces, the whole detail cut to 80 characters (79 and an `…`) when it was longer. From a child's
+command line (`<shell> -c "<setup> && eval '<command>' < /dev/null && pwd -P >| <file>"`: exactly three arguments, the second
+`-c`, as captured; the tests carry the real setup text of both shells) the script takes the third argument and reads the
+command out of it: what follows the first `&& eval '` (looked for in its first 4 KB) up to the **last** `' < /dev/null`
+(looked for in its last 300 characters), which must be followed by ` && pwd -P >| ` and a file name with no blank or quote in it,
+to the end. It is the last because the command may hold a ` < /dev/null` of its own: written with each `'` as `'"'"'`, a command
+that holds `' < /dev/null` has one inside it, and cutting at the first would stop in the middle of the command and let a
+sibling command that begins like the prompt pass for it. Then the script turns each `'"'"'` back into `'` and folds blanks and
+control characters into single spaces. If the prompt was not cut, the two must be equal (and the command no longer than 8 KB).
+The prompt counts as cut only when its detail is exactly 80 characters long and ends in `…`, which is how the hook cuts one; the
+child's command must then begin with the 60 characters shown. A shorter detail that ends in `…` is a command that ends in
+`…`, compared whole. A command line of any other shape (no `&& eval '`, another tail, another number of arguments, a name that
+is not a shell's, bytes that make it another text) gives no match. The only sibling this lets through is one running *the same
+text after blanks are folded*, or, for a long command, the same first 60 characters, which the prompt cannot tell apart from the
+real one. A command that holds a blank the hook folds but this script does not (a no-break space, U+00A0, or an ideographic
+space, U+3000: the hook folds every Unicode separator, the script ASCII blanks and control characters) is never matched: its
+prompt just stays `waiting`.
 
 Why each is safe:
 
@@ -227,7 +235,8 @@ mode 0600), and the verdict holds for 5 s from the last sight, for that prompt o
 because a subagent can ask while the state is still `waiting`, and its prompt then has the lead's `since`. Holding does
 not renew itself, so an approved command that you interrupt shows `working` for at most 5 s more, then `waiting`. The files go
 when their session's file is gone. This is the one thing the overlay writes; it never writes a session file. (It holds the
-command text the session file already holds, in a file with the same mode, in the same folder.)
+command text the session file already holds, in a file with the same mode, in the same folder. A link, a pipe or a folder in
+the place of a memory file is neither read, written nor followed.)
 
 Only the file's modification time says when the hook last wrote (every event rewrites the file, including the ones that
 change nothing in it), so it costs one `stat` call for all the sessions, and only when a working session has been in its
@@ -236,7 +245,7 @@ state for longer than its limit (60 s for a Bash tool, 600 s for most of the res
 What is looked at is the process's children as all its threads list them (`/proc/<pid>/task/*/children`: Claude Code starts
 its commands from the main thread, and reading the others too costs about 0.2 ms), and each child's `stat`, and `cmdline` for a
 shell that started late enough. All of it is read with shell builtins. A process with more than 64 children is not looked into at
-all (nothing is said about it): the most that can be read costs about 22 ms, and a Claude Code process has some ten. Whatever
+all (nothing is said about it; a list of 716 characters or more is taken for more than 64 without being read on): the most that can be read costs about 22 ms, and a Claude Code process has some ten. Whatever
 cannot be read, because a process exited between two reads or the file is not there, is no evidence: nothing is corrected.
 After looking, the pid is checked once more against `pid_start`, so a pid that was reused meanwhile corrects nothing.
 
@@ -270,9 +279,10 @@ corrected or stale session (`inferred: approved`, `inferred: interrupted`, `no a
   WebFetch, an MCP call or an agent start that you approved leaves the session `waiting` until the tool ends; there is no
   child to look for. For an agent, the subagent's own events (which carry its `agent_id`) do not end the lead's prompt
   either, by the hook's rule above.
-- **The same command in a sibling.** A prompt for `git status` is shown as approved while another agent's `git status`, started
-  at least 2 s after the prompt, runs; and for a command of more than 60 characters, while any command with the same first 60
-  characters runs, because that is all the prompt shows. Different commands, even with the same first word, are told apart.
+- **The same command in a sibling.** A prompt for `git status` is shown as approved while another agent's `git status` (the
+  same text after blanks are folded), started at least 2 s after the prompt, runs; and for a command of more than 60 characters,
+  while any command with the same first 60 characters runs, because that is all the prompt shows. Different commands, even
+  with the same first word or the same beginning, are told apart.
 - **A prompt you approve and then interrupt.** The command ends and nothing marks the approval, so the session is shown
   `waiting` again (the hook's word) until its next event. A prompt you dismiss with Esc looks the same as one still open.
 - **An interrupt while Claude is writing, or while a tool that runs inside the process (an MCP call, an agent) is in

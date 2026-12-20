@@ -98,7 +98,6 @@ quiet_tool=3600     # a tool that starts no process of its own and may run a lon
 margin=2            # seconds of room around the moment a prompt or a turn began: the hook's clock has whole seconds only
 hold=5              # seconds an approval stays shown after the command's shell was last seen (see remember_approval)
 max_children=64     # a process with more children than this is not looked into: nothing is said about it
-min_cut=20          # a prompt whose command was cut by the hook is compared on this many characters at least
 
 # The two jq programs share these: a rank per state, and the office station of a record.
 read -r -d '' jq_common <<'JQ'
@@ -120,6 +119,8 @@ read -r -d '' jq_probe <<'JQ'
 def command($d):
   ($d.detail | if type == "string" and startswith("Wants to run Bash: ") then ltrimstr("Wants to run Bash: ") else "" end)
   | if length >= 1 and length <= 400 and (explode | all(. == 32 or (. > 32 and . != 127 and (. < 128 or . > 160)))) then . else "" end;
+# the hook cuts a detail longer than 80 characters to 79 and an ellipsis: only a detail of exactly 80 that ends in one was cut
+def cut($d): ($d.detail | type) == "string" and ($d.detail | length) == 80 and ($d.detail | endswith("\u2026"));
 def probe($state; $d):
   ($d.detail | if type == "string" then . else "" end) as $detail
   | if $state == "waiting" then (if command($d) != "" then "approve" else "" end)
@@ -138,20 +139,23 @@ JQ
 # line that is not one. A zombie or a dead process is not running. is_shell <name> says whether a process name is a shell's.
 kids=()
 kids_of() {
-    local f line c readable=1
+    local f line c readable=1 limit=$((max_children * 11 + 12))
     kids=()
     for f in "$proc/$1"/task/*/children; do
         [[ -r $f ]] || continue
         readable=0
         line=
-        IFS= read -r line < "$f" || :
+        # a list that fills <limit> characters has more entries than <max_children> (a pid and its blank are 11 at most): it is
+        # not read on, nor split into words
+        IFS= read -r -N "$limit" line < "$f" && return 1
         set -f
         for c in $line; do
             [[ $c =~ ^[0-9]{1,10}$ ]] && kids+=("$c")
         done
         set +f
+        (( ${#kids[@]} <= max_children )) || return 1
     done
-    (( readable == 0 && ${#kids[@]} <= max_children ))
+    (( readable == 0 ))
 }
 kid_stat() {
     local line
@@ -189,24 +193,27 @@ running_child() {
     return 1
 }
 
-# approved_by_child <pid> <command as the prompt shows it> <tick>: succeeds when a direct child of <pid> that is still running
-# started at <tick> or later is a Bash tool's shell for exactly that command. Claude Code starts it as
+# approved_by_child <pid> <command as the prompt shows it> <tick> <cut>: succeeds when a direct child of <pid> that is still
+# running started at <tick> or later is a Bash tool's shell for exactly that command. Claude Code starts it as
 #   <shell> -c "<setup> && eval '<command>' < /dev/null && pwd -P >| <file>"
-# with each ' of the command written '"'"'. The command is taken out of that (after the first `&& eval '`, up to the first
-# `' < /dev/null`, quotes undone, blanks and control characters folded into single spaces as the hook folds them) and has to be
-# the prompt's command. When the hook cut the prompt (it ends in an ellipsis) the child's command has to begin with what is
-# shown, and at least <min_cut> characters of it are needed: a shorter beginning is shared by too many commands. Any doubt (a
-# command line of another shape, an unreadable one, another name than a shell's) is no match. A command that is the same text
-# as the prompt's cannot be told from it: that is the one thing a sibling can still pass for.
+# (three arguments; each ' of the command is written '"'"'). The command is what follows the first `&& eval '` (within the first
+# 4 KB: the setup is under 2) up to the LAST `' < /dev/null`, which is looked for in the last 300 characters only and has to be
+# followed by ` && pwd -P >| ` and a file name with no blank or quote in it, to the end: the command may hold a ` < /dev/null`
+# of its own, and the wrapper's is the end of the line. Then the quotes are undone and the blanks and control characters folded
+# into single spaces as the hook folds them, and the result has to be the prompt's command. <cut> is 1 when the hook cut the
+# prompt (a detail of 80 characters that ends in an ellipsis, which is not part of the command): then the child's command has
+# to begin with the 60 characters shown; otherwise it must be equal, and no longer than 8 KB before its blanks are folded.
+# Any doubt (a command line of another shape, an unreadable one, another name than a shell's) is no match. A command that is the
+# same text as the prompt's cannot be told from it: that is the one thing a sibling can still pass for.
+#
+# The bounds are for cost: bash's `${s#*x}` and `${s%x*}` take time with the square of the string when `x` is not there (3.5 s
+# for 120 KB), so each is only used on a string that is known to hold `x` (`[[ $s == *x* ]]` is linear) and is short or ends
+# where the match is.
 approved_by_child() {
-    local c script q want=$2 cut=0
+    local c script head pre q body tail t file blen want=$2 cut=$4
     local -a argv
-    local quoted="'\"'\"'"
-    if [[ $want == *… ]]; then
-        cut=1
-        want=${want%…}
-        (( ${#want} >= min_cut )) || return 1
-    fi
+    local quoted="'\"'\"'" anchor="&& eval '" tail_start="' < /dev/null && pwd -P >| "
+    [[ $cut == 1 ]] && want=${want%…}
     kids_of "$1" || return 1
     for c in "${kids[@]}"; do
         [[ $c == "$$" ]] && continue
@@ -216,20 +223,31 @@ approved_by_child() {
         [[ $kid_state == [ZXx] ]] && continue
         (( kid_start >= $3 )) || continue
         mapfile -d '' -t argv < "$proc/$c/cmdline" || continue
-        script="${argv[*]}"
-        q=${script#*"&& eval '"}
-        [[ $q != "$script" && $q == *"' < /dev/null"* ]] || continue
-        q=${q%%"' < /dev/null"*}
-        q=${q:0:8192}
-        q=${q//"$quoted"/\'}
-        q=${q//[[:space:][:cntrl:]]/ }
-        while [[ $q == *"  "* ]]; do q=${q//  / }; done
-        q=${q# }
-        q=${q% }
-        if (( cut )); then
-            [[ $q == "$want"* ]] && return 0
+        (( ${#argv[@]} >= 3 )) && [[ ${argv[1]} == -c ]] || continue
+        script=${argv[2]}
+        head=${script:0:4096}
+        [[ $head == *"$anchor"* ]] || continue
+        pre=${head%%"$anchor"*}
+        q=${script:${#pre}+${#anchor}}
+        tail=$q
+        (( ${#q} > 300 )) && tail=${q: -300}     # (a negative offset past the start is empty)
+        [[ $tail == *"$tail_start"* ]] || continue
+        t=${tail%"$tail_start"*}
+        file=${tail:${#t}+${#tail_start}}
+        [[ -n $file && $file != *[\'[:space:]]* ]] || continue
+        blen=$(( ${#q} - ${#tail} + ${#t} ))
+        [[ $cut == 1 ]] || (( blen <= 8192 )) || continue
+        body=${q:0:blen}
+        body=${body:0:8192}
+        body=${body//"$quoted"/\'}
+        body=${body//[[:space:][:cntrl:]]/ }
+        while [[ $body == *"  "* ]]; do body=${body//  / }; done
+        body=${body# }
+        body=${body% }
+        if [[ $cut == 1 ]]; then
+            [[ $body == "$want"* ]] && return 0
         else
-            [[ $q == "$want" ]] && return 0
+            [[ $body == "$want" ]] && return 0
         fi
     done
     return 1
@@ -252,16 +270,22 @@ still_there() {
 # the same `since` and the same command (another agent can ask while the state is still `waiting`, and its prompt has the first
 # one's `since`). Holding does not renew itself. The first sight is the start of the "working" the row reports.
 remember_approval() {
-    local dir=$state_dir/approved
+    local dir=$state_dir/approved file
+    [[ -L $dir ]] && return 0
     [[ -d $dir ]] || mkdir -p -- "$dir" || return 0
-    printf '%s %s %s %s\n' "$2" "$3" "$now" "$4" > "$dir/$1"
+    file=$dir/$1
+    # a link, a pipe (writing to it would wait for a reader for good) or a folder in the place of the file: leave it alone
+    [[ -L $file ]] && return 0
+    [[ ! -e $file || -f $file ]] || return 0
+    printf '%s %s %s %s\n' "$2" "$3" "$now" "$4" > "$file"
 }
 # held_approval <sid> <since> <command>: succeeds, and sets held_first, while the memory of that prompt is at most <hold> seconds old
 held_first=
 held_approval() {
-    local f_since f_first f_seen f_command
+    local f_since f_first f_seen f_command file=$state_dir/approved/$1
     held_first=
-    read -r f_since f_first f_seen f_command < "$state_dir/approved/$1" || return 1
+    [[ -f $file && ! -L $file ]] || return 1             # a pipe there must not hold the poll up, a link is not followed
+    read -r f_since f_first f_seen f_command < "$file" || return 1
     [[ $f_since == "$2" && $f_command == "$3" && $f_first =~ ^[0-9]{1,12}$ && $f_seen =~ ^[0-9]{1,12}$ ]] || return 1
     (( f_first <= f_seen && f_seen <= now && now - f_seen <= hold )) || return 1
     held_first=$f_first
@@ -306,7 +330,7 @@ infer() {
                 verdict=
                 held_approval "${pr_sid[i]}" "${pr_since[i]}" "${pr_cmd[i]}"
                 first=$held_first
-                if approved_by_child "${pr_pid[i]}" "${pr_cmd[i]}" "$tick"; then
+                if approved_by_child "${pr_pid[i]}" "${pr_cmd[i]}" "$tick" "${pr_cut[i]}"; then
                     verdict=seen
                     first=${first:-$now}
                 elif [[ -n $first ]]; then
@@ -374,7 +398,7 @@ cmd_sessions() {
 
     # One jq call checks every file, so a file that does not parse costs nothing more than itself, and prints
     # one line per session in final order: sid, pid, pid_start ("-" for none), state, what the process tree could tell
-    # (see jq_probe), the prompt's command, since and turn_started in whole seconds ("-" for none or not usable), the finished
+    # (see jq_probe), whether the hook cut the prompt (1 or 0), the prompt's command, since and turn_started in whole seconds ("-" for none or not usable), the finished
     # record. Every field before the record is free of tabs and line breaks: the record is JSON, which has none.
     local program
     read -r -d '' program <<'JQ'
@@ -393,19 +417,20 @@ $ARGS.positional as $p
     | probe($state; $d) as $probe
     | { sid: $sid, since: $d.since, state: $state, pid: ($d.pid | tostring),
         start: ($d.pid_start | if type == "string" and test("^[0-9]+$") then . else "-" end),
-        probe: $probe, cmd: (if $probe == "approve" then command($d) else "" end),
+        probe: $probe, cut: (if $probe == "approve" and cut($d) then "1" else "0" end),
+        cmd: (if $probe == "approve" then command($d) else "" end),
         second: ($d.since | second), turn: ($d.turn_started | second),
         rec: ($d + {state: $state, station: station($state; $d), rank: rank[$state], age_s: $age}) } ]
 | sort_by([-.rec.rank, .since, .sid])
 | .[]
-| [.sid, .pid, .start, .state, .probe, .cmd, .second, .turn, (.rec | tojson)]
+| [.sid, .pid, .start, .state, .probe, .cut, .cmd, .second, .turn, (.rec | tojson)]
 | join("\t")
 JQ
     program=$jq_common$'\n'$jq_probe$'\n'$program
 
     local -a lines=() dead=()
-    local live="" line rest pid start state rec stat nwait=0 first=null count=0 probe cmd since turn
-    local -a pr_sid=() pr_probe=() pr_cmd=() pr_since=() pr_turn=() pr_pid=() pr_start=()
+    local live="" line rest pid start state rec stat nwait=0 first=null count=0 probe cutflag cmd since turn
+    local -a pr_sid=() pr_probe=() pr_cmd=() pr_cut=() pr_since=() pr_turn=() pr_pid=() pr_start=()
     if (( ${#args[@]} )); then
         local out
         out=$(jq -nr --argjson now "$now" "$program" --args -- "${args[@]}" < /dev/null) || {
@@ -422,6 +447,7 @@ JQ
         start=${rest%%$'\t'*}; rest=${rest#*$'\t'}
         state=${rest%%$'\t'*}; rest=${rest#*$'\t'}
         probe=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+        cutflag=${rest%%$'\t'*}; rest=${rest#*$'\t'}
         cmd=${rest%%$'\t'*}; rest=${rest#*$'\t'}
         since=${rest%%$'\t'*}; rest=${rest#*$'\t'}
         turn=${rest%%$'\t'*}; rec=${rest#*$'\t'}
@@ -444,7 +470,7 @@ JQ
         [[ $state == waiting ]] && (( nwait++ ))
         # a session whose `since` is not a usable number is reported as the hook wrote it
         if [[ -n $probe && $since =~ ^[0-9]{1,12}$ ]]; then
-            pr_sid+=("$name") pr_probe+=("$probe") pr_cmd+=("$cmd") pr_since+=("$since") pr_turn+=("$turn") pr_pid+=("$pid")
+            pr_sid+=("$name") pr_probe+=("$probe") pr_cmd+=("$cmd") pr_cut+=("$cutflag") pr_since+=("$since") pr_turn+=("$turn") pr_pid+=("$pid")
             pr_start+=("$start")
         fi
     done
