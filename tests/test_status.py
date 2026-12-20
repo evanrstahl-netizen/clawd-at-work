@@ -449,6 +449,713 @@ class StartsNothingSlow(StatusCase):
         self.assertEqual(sorted(p.name for p in self.sessions.iterdir()), [f".{sid(2)}.lock", f"{sid(2)}.json"])
 
 
+# --- what the process tree adds to the hook's picture (the overlay) ---
+
+UP = 500_000.0   # seconds the fake machine has been up at T0 (the fake /proc's uptime file)
+SPID = 4242      # the Claude Code process of the sessions in the overlay tests
+MCP_PID = 4300   # one of its long-lived children (an MCP server)
+
+
+def tick(epoch):
+    """Field 22 of a stat line (clock ticks since boot) for a process that started at this fake epoch second."""
+    return round(UP * 100) + (epoch - T0) * 100
+
+
+def stat_line(pid, comm, state, ppid, start):
+    # fields 1-4, then 17 fields nobody reads (5-21), then the start time (22)
+    return f"{pid} ({comm}) {state} {ppid} " + " ".join(["0"] * 17) + f" {start} 0 0\n"
+
+
+def wrapper(command, shell="/usr/bin/zsh"):
+    """The command line of the shell Claude Code starts for a Bash tool call (as seen with Claude Code 2.1.353: the shell,
+    -c, and one script argument that sources the shell snapshot and evals the command in single quotes)."""
+    quoted = "'" + command.replace("'", "'\"'\"'") + "'"
+    return [shell, "-c", "source /home/user/.claude/shell-snapshots/snapshot-zsh-0a1b2c.sh 2>/dev/null || true && "
+            f"eval {quoted} < /dev/null && pwd -P >| /tmp/claude-1a2b-cwd"]
+
+
+class FakeProc:
+    """A folder laid out like /proc (what CLAWD_PROC_DIR points the script at): `uptime` and, per process, `stat`,
+    `cmdline` and `task/<pid>/children`."""
+
+    def __init__(self, root):
+        self.root = root
+        self.parents = {}
+        root.mkdir()
+        self.set_uptime(UP)
+
+    def set_uptime(self, seconds):
+        (self.root / "uptime").write_text(f"{seconds:.2f} {seconds * 3:.2f}\n")
+
+    def add(self, pid, start, parent=None, comm="zsh", state="S", args=None, listed=True):
+        self.parents[pid] = parent if listed else None
+        folder = self.root / str(pid)
+        (folder / "task" / str(pid)).mkdir(parents=True, exist_ok=True)
+        (folder / "stat").write_text(stat_line(pid, comm, state, parent or 1, start))
+        children = folder / "task" / str(pid) / "children"
+        if not children.exists():
+            children.write_text("")
+        if args is not None:
+            (folder / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in args))
+        if parent is not None and listed:
+            self.list_children(parent)
+
+    def list_children(self, parent):
+        """Rewrite the parent's list of children from what has been added (and not removed) under it."""
+        kids = [p for p, q in self.parents.items() if q == parent]
+        (self.root / str(parent) / "task" / str(parent) / "children").write_text("".join(f"{p} " for p in kids))
+
+    def remove(self, pid):
+        """The process is gone: its folder and its place in its parent's list."""
+        parent = self.parents.pop(pid, None)
+        shutil.rmtree(self.root / str(pid))
+        if parent is not None:
+            self.list_children(parent)
+
+
+class Overlay(StatusCase):
+    """The hook cannot see a prompt being approved or a turn being interrupted. `clawd-status` looks at the Claude Code
+    process's children (and at when the hook last wrote the session file) and corrects what it reports, never the file."""
+
+    def setUp(self):
+        super().setUp()
+        self.build_proc()
+
+    def build_proc(self):
+        self.proc = FakeProc(self.tmp / "proc")
+        self.claude_start = tick(T0 - 100_000)
+        self.proc.add(SPID, self.claude_start, parent=None, comm="claude")
+        # an MCP server: started with the session, so long before any prompt
+        self.proc.add(MCP_PID, tick(T0 - 99_990), parent=SPID, comm="node-MainThread", args=["node", "/opt/mcp/server.js"])
+
+    def reset(self):
+        """Back to the start of the test: no session files, a fresh fake /proc."""
+        shutil.rmtree(self.sessions, ignore_errors=True)
+        shutil.rmtree(self.proc.root)
+        self.build_proc()
+
+    def put(self, sid_=SID, mtime=None, **over):
+        """A session of the fake Claude Code process; `mtime` is when the hook last wrote it (None: not set)."""
+        doc = self.write_session(sid_, pid=SPID, pid_start=str(self.claude_start), **over)
+        if mtime is not None:
+            os.utime(self.sessions / f"{sid_}.json", (mtime, mtime))
+        return doc
+
+    def status(self, now=T0, **extra):
+        return self.doc("sessions", now=now, CLAWD_PROC_DIR=str(self.proc.root), **extra)
+
+    def one(self, **extra):
+        got = self.status(**extra)["sessions"]
+        self.assertEqual(len(got), 1)
+        return got[0]
+
+    def ask(self, command="git push origin main", since=T0 - 100, sid_=SID, **over):
+        """A session waiting on a Bash prompt, as the hook writes it."""
+        return self.put(sid_, state="waiting", activity="none", detail=f"Wants to run Bash: {command}", since=since,
+                        waiting_agent="", **over)
+
+    def run_bash(self, command, started, pid=5001, **kw):
+        self.proc.add(pid, started, parent=SPID, args=wrapper(command), **kw)
+
+    def busy(self, detail="Bash · sleep 40", activity="bash", mtime=T0 - 120, **over):
+        """A session the hook last saw starting a tool, `mtime` being that moment."""
+        fields = {"state": "working", "activity": activity, "detail": detail, "since": mtime - 100, "turn_started": mtime - 100}
+        fields.update(over)
+        return self.put(mtime=mtime, **fields)
+
+    def assertUnchanged(self, got, state):
+        self.assertEqual(got["state"], state)
+        for key in ("state_source", "hook_state", "inferred", "stale", "stale_s"):
+            self.assertNotIn(key, got)
+
+    # --- a prompt that was approved ---
+
+    def test_an_approved_bash_command_that_is_running_shows_as_working(self):
+        written = self.ask()
+        self.run_bash("git push origin main", tick(T0 - 60))
+        got = self.one()
+        self.assertEqual((got["state"], got["activity"], got["station"], got["rank"]), ("working", "bash", "bash", 3))
+        self.assertEqual((got["state_source"], got["hook_state"], got["inferred"]), ("inferred", "waiting", "approved"))
+        self.assertEqual(got["detail"], "Running Bash: git push origin main")
+        # what the hook wrote is not touched: the age counts from its own `since`
+        self.assertEqual((got["since"], got["age_s"]), (T0 - 100, 100))
+        self.assertEqual(json.loads((self.sessions / f"{SID}.json").read_text()), written)
+
+    def test_the_overlay_never_writes_to_the_session_file(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 60))
+        path = self.sessions / f"{SID}.json"
+        os.utime(path, (T0 - 90, T0 - 90))
+        before = (path.read_bytes(), path.stat().st_mtime_ns, sorted(p.name for p in self.sessions.iterdir()))
+        self.assertEqual(self.one()["state"], "working")
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns, sorted(p.name for p in self.sessions.iterdir())), before)
+
+    # The shell of an approved command is gone the moment the command ends, but the hook needs a few tens of milliseconds
+    # to write what the end fires (PostToolUse): a poll in between would show the prompt again for a second. So the verdict
+    # is kept for 5 s after the last time the shell was seen, in $CLAWD_STATE_DIR/approved/<session id>: "<since> <seen>".
+
+    def memory(self, sid_=SID):
+        return self.state / "approved" / sid_
+
+    def forget(self):
+        """Wipe what the last runs remembered, so that a test can ask the same question again."""
+        shutil.rmtree(self.state / "approved", ignore_errors=True)
+
+    def test_the_verdict_holds_for_5_seconds_after_the_command_ends(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+        self.assertEqual(self.memory().read_text(), f"{T0 - 100} {T0}\n")
+        self.proc.remove(5001)
+        for later, state in ((1, "working"), (5, "working"), (6, "waiting"), (60, "waiting")):
+            with self.subTest(later=later):
+                got = self.one(now=T0 + later)
+                self.assertEqual(got["state"], state)
+                if state == "working":
+                    self.assertEqual((got["inferred"], got["detail"]), ("approved", "Running Bash: git push origin main"))
+                else:
+                    self.assertUnchanged(got, "waiting")
+        # holding is not seeing: it does not renew itself
+        self.assertEqual(self.memory().read_text(), f"{T0 - 100} {T0}\n")
+
+    def test_seeing_the_shell_again_renews_the_hold(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+        self.assertEqual(self.one(now=T0 + 4)["state"], "working")
+        self.assertEqual(self.memory().read_text(), f"{T0 - 100} {T0 + 4}\n")
+
+    def test_the_hold_is_for_that_prompt_only(self):
+        self.ask(since=T0 - 100)
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+        self.proc.remove(5001)
+        # the next prompt of the session began later, so the memory of the one before does not apply
+        self.ask(since=T0 - 1)
+        self.assertUnchanged(self.one(now=T0 + 1), "waiting")
+        # nor does it apply to a session that did not have the shell
+        self.ask(sid_=sid(2), since=T0 - 100)
+        got = {s["session_id"]: s["state"] for s in self.status(now=T0 + 1)["sessions"]}
+        self.assertEqual(got[sid(2)], "waiting")
+
+    def test_the_hold_needs_the_process_to_be_the_same(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+        self.proc.remove(5001)
+        self.write_session(state="waiting", pid=SPID, pid_start=str(self.claude_start + 1), since=T0 - 100,
+                           detail="Wants to run Bash: git push origin main")
+        self.assertEqual(self.status(now=T0 + 1), EMPTY)
+
+    def test_a_damaged_memory_is_no_memory(self):
+        self.ask()
+        self.memory().parent.mkdir()
+        for text in ("", "garbage", f"{T0 - 100}", f"{T0 - 100} soon", f"{T0 + 50} {T0}", f"{T0 - 100} {T0 + 3}", "\x00\x01 \xff"):
+            with self.subTest(text=text):
+                self.memory().write_bytes(text.encode("latin-1"))
+                self.assertUnchanged(self.one(now=T0), "waiting")
+        self.memory().unlink()
+        self.memory().mkdir()   # a folder where the file should be
+        self.assertUnchanged(self.one(now=T0), "waiting")
+
+    def test_nothing_is_written_without_evidence(self):
+        self.ask()
+        self.put(sid(2), state="working", activity="think", detail="Thinking", since=T0 - 5)
+        self.status()
+        self.assertFalse((self.state / "approved").exists())
+
+    def test_the_memory_goes_with_the_session(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+        self.assertTrue(self.memory().exists())
+        self.write_session(state="waiting", pid=SPID, pid_start=str(self.claude_start + 1), since=T0 - 100)
+        self.assertEqual(self.status(), EMPTY)
+        self.assertFalse(self.memory().exists())
+
+    def test_the_memory_of_a_session_that_ended_is_cleared_away(self):
+        # the hook deletes the session's file when the session ends, and knows nothing of the memory
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+        folder = self.state / "approved"
+        (folder / "notes.txt").write_text("x")       # not a session id's shape: not ours
+        (folder / "a b").write_text("x")
+        (folder / sid(7)).write_text("1 1\n")        # a session with no file
+        self.assertEqual(self.one()["state"], "working")
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(["notes.txt", "a b", SID]))
+        (self.sessions / f"{SID}.json").unlink()
+        self.assertEqual(self.status(), EMPTY)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(["notes.txt", "a b"]))
+
+    def test_a_state_folder_that_cannot_be_written_still_shows_the_approval(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.state.chmod(0o500)
+        self.addCleanup(self.state.chmod, 0o700)
+        self.sessions.chmod(0o700)
+        got = self.status()["sessions"][0]
+        self.assertEqual(got["state"], "working")
+        self.assertFalse((self.state / "approved").exists())
+
+    def test_without_the_command_running_it_stays_waiting(self):
+        self.ask()
+        self.assertUnchanged(self.one(), "waiting")
+        # the MCP server and a hook that is still running are not the command
+        self.proc.add(5002, tick(T0 - 60), parent=SPID, comm="notify-hook", args=["/bin/bash", "/opt/hooks/notify.sh"])
+        self.proc.add(5003, tick(T0 - 60), parent=SPID, comm="sh", args=["/bin/sh", "-c", "git push origin main"])
+        self.assertUnchanged(self.one(), "waiting")
+
+    def test_the_command_must_have_started_after_the_prompt(self):
+        self.ask(since=T0 - 100)
+        # one second of margin on top of the second `since` fell in: tick(since + 2) is the earliest start that counts
+        for start, state in ((tick(T0 - 200), "waiting"), (tick(T0 - 100), "waiting"), (tick(T0 - 98) - 1, "waiting"),
+                             (tick(T0 - 98), "working"), (tick(T0 - 5), "working")):
+            with self.subTest(start=start - tick(T0 - 100)):
+                self.proc.add(5001, start, parent=SPID, args=wrapper("git push origin main"))
+                self.assertEqual(self.one()["state"], state)
+
+    def test_a_command_started_before_the_prompt_is_not_the_one_asked_for(self):
+        # an earlier `git` still running in the background must not hide the prompt for the next one
+        self.ask()
+        self.run_bash("git log", tick(T0 - 300))
+        self.assertUnchanged(self.one(), "waiting")
+
+    def test_the_command_is_told_apart_by_its_first_word(self):
+        self.ask("npm test -- --watch")
+        for command, state in (("npm test -- --watch", "working"), ("npm run build", "working"), ("pnpm test", "waiting"),
+                               ("npmx test", "waiting"), ("cargo test", "waiting")):
+            with self.subTest(command=command):
+                self.forget()
+                self.proc.add(5001, tick(T0 - 50), parent=SPID, args=wrapper(command))
+                self.assertEqual(self.one()["state"], state)
+
+    def test_a_whole_command_of_one_word_matches(self):
+        self.ask("make")
+        self.run_bash("makefile-lint", tick(T0 - 50))
+        self.assertUnchanged(self.one(), "waiting")
+        self.run_bash("make", tick(T0 - 50), pid=5002)
+        self.assertEqual(self.one()["state"], "working")
+
+    def test_quotes_and_line_breaks_in_the_command(self):
+        # the shell wrapper writes ' as '"'"'; the hook's detail has folded line breaks into spaces
+        self.ask("echo 'hello world' && sleep 30")
+        self.run_bash("echo 'hello world' && sleep 30", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+        self.proc.remove(5001)
+        self.ask("python3 - <<EOF print(1) EOF")
+        self.run_bash("python3 - <<EOF\nprint(1)\nEOF", tick(T0 - 50), pid=5002)
+        self.assertEqual(self.one()["state"], "working")
+
+    def test_a_command_that_starts_with_a_quote_gives_no_evidence(self):
+        # the wrapper writes ' as '"'"', so the first word cannot be compared as it stands
+        self.ask("'git' push")
+        self.run_bash("'git' push", tick(T0 - 50))
+        self.assertUnchanged(self.one(), "waiting")
+
+    def test_a_command_that_starts_with_a_symbol_is_matched_as_written(self):
+        for command in ('"$HOME/bin/run" now', "$(which tool) --version", "(cd x && make)", "./run.sh", "~/bin/tool -v"):
+            with self.subTest(command=command):
+                self.ask(command)
+                self.run_bash(command, tick(T0 - 50))
+                self.assertEqual(self.one()["state"], "working")
+
+    def test_only_a_bash_prompt_with_its_command_is_matched(self):
+        self.run_bash("git push origin main", tick(T0 - 50))
+        for detail in ("Wants to use Edit: sampler.py", "Wants to run Bash", "Wants to run Bash: ", "Needs your permission",
+                       "Claude needs your permission to use Bash", "Has a question for you", "Wants to use mcp__x__y: git push"):
+            with self.subTest(detail=detail):
+                self.put(state="waiting", activity="none", detail=detail, since=T0 - 100, waiting_agent="")
+                self.assertUnchanged(self.one(), "waiting")
+
+    def test_a_child_that_is_not_a_direct_child_does_not_count(self):
+        self.ask()
+        self.proc.add(5001, tick(T0 - 50), parent=MCP_PID, args=wrapper("git push origin main"))
+        self.assertUnchanged(self.one(), "waiting")
+
+    def test_a_zombie_is_not_running(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50), state="Z")
+        self.assertUnchanged(self.one(), "waiting")
+
+    def test_a_prompt_of_a_subagent_is_matched_the_same_way(self):
+        self.put(state="waiting", activity="none", detail="Wants to run Bash: make -j8", since=T0 - 100, waiting_agent="agent-7",
+                 subagents=1, subagent_ids=["agent-7"])
+        self.run_bash("make -j8", tick(T0 - 50))
+        got = self.one()
+        # a subagent in the meeting room: the station follows the usual rule for a working session
+        self.assertEqual((got["state"], got["station"], got["inferred"]), ("working", "meeting", "approved"))
+
+    def test_races_with_the_process_tree_leave_the_hook_state(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        root = self.proc.root
+        # the child exited between the two reads: listed, but its folder is gone
+        shutil.rmtree(root / "5001")
+        self.assertUnchanged(self.one(), "waiting")
+        # its stat is garbage, or its command line is not there
+        self.run_bash("git push origin main", tick(T0 - 50))
+        (root / "5001" / "stat").write_text("garbage\n")
+        self.assertUnchanged(self.one(), "waiting")
+        (root / "5001" / "stat").write_text(stat_line(5001, "zsh", "S", SPID, tick(T0 - 50)))
+        (root / "5001" / "cmdline").unlink()
+        self.assertUnchanged(self.one(), "waiting")
+        # the list of children cannot be read, or there is no uptime to turn a start time into a moment
+        (root / "5001" / "cmdline").write_bytes(b"\0".join(a.encode() for a in wrapper("git push origin main")) + b"\0")
+        self.assertEqual(self.one()["state"], "working")
+        self.forget()
+        (root / str(SPID) / "task" / str(SPID) / "children").unlink()
+        self.assertUnchanged(self.one(), "waiting")
+        (root / str(SPID) / "task" / str(SPID) / "children").write_text("5001 ")
+        self.assertEqual(self.one()["state"], "working")
+        self.forget()
+        (root / "uptime").write_text("soon\n")
+        self.assertUnchanged(self.one(), "waiting")
+        (root / "uptime").unlink()
+        self.assertUnchanged(self.one(), "waiting")
+
+    def test_each_session_is_judged_by_its_own_process(self):
+        other = 4243
+        self.proc.add(other, tick(T0 - 100_000), parent=None, comm="claude")
+        self.ask("make", sid_=sid(1))
+        self.write_session(sid(2), pid=other, pid_start=str(tick(T0 - 100_000)), state="waiting", activity="none",
+                           detail="Wants to run Bash: make", since=T0 - 100)
+        self.run_bash("make", tick(T0 - 50))   # a child of the first process only
+        got = {s["session_id"]: s for s in self.status()["sessions"]}
+        self.assertEqual(got[sid(1)]["state"], "working")
+        self.assertUnchanged(got[sid(2)], "waiting")
+        self.proc.add(5002, tick(T0 - 50), parent=other, args=wrapper("make"))
+        self.assertEqual([s["state"] for s in self.status()["sessions"]], ["working", "working"])
+
+    def test_a_file_without_a_start_time_is_judged_too(self):
+        # the hook writes "" when it could not read /proc/<pid>/stat
+        self.write_session(pid=SPID, pid_start="", state="waiting", activity="none", detail="Wants to run Bash: make",
+                           since=T0 - 100)
+        self.run_bash("make", tick(T0 - 50))
+        self.assertEqual(self.one()["state"], "working")
+
+    def test_a_second_jq_that_fails_leaves_the_first_answer(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        folder = self.tmp / "failing-jq"
+        folder.mkdir()
+        counter = self.tmp / "jq-runs"
+        shim = folder / "jq"
+        shim.write_text(f'#!/bin/bash\necho x >> "{counter}"\n[[ $(wc -l < "{counter}") -ge 2 ]] && exit 5\nexec {shutil.which("jq")} "$@"\n')
+        shim.chmod(0o755)
+        for name in ("wc",):
+            (folder / name).symlink_to(shutil.which(name))
+        done = self.run_status("sessions", path=str(folder), CLAWD_PROC_DIR=str(self.proc.root))
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        got = json.loads(done.stdout)
+        self.assertEqual(len(got["sessions"]), 1)
+        self.assertUnchanged(got["sessions"][0], "waiting")
+        self.assertEqual((got["most_urgent"], got["waiting"]), ("waiting", 1))
+
+    def test_a_recycled_pid_is_pruned_before_its_children_are_looked_at(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        self.write_session(state="waiting", pid=SPID, pid_start=str(self.claude_start + 1),
+                           detail="Wants to run Bash: git push origin main", since=T0 - 100)
+        self.assertEqual(self.status(), EMPTY)
+        self.assertFalse((self.sessions / f"{SID}.json").exists())
+
+    def test_many_children_with_a_huge_command_line(self):
+        self.ask("make")
+        for n in range(60):
+            self.proc.add(6000 + n, tick(T0 - 50), parent=SPID, args=["/usr/bin/sleep", str(n)])
+        self.proc.add(7000, tick(T0 - 40), parent=SPID, args=wrapper("make && " + "x" * 200_000))
+        self.assertEqual(self.one()["state"], "working")
+
+    def test_the_totals_and_the_order_follow_the_overlay(self):
+        # three prompts: the middle one (waiting longest) has its command running, so it drops to working
+        self.ask("make", since=T0 - 300, sid_=sid(1))
+        self.ask("git push", since=T0 - 200, sid_=sid(2))
+        self.ask("ls", since=T0 - 100, sid_=sid(3))
+        self.put(sid(4), state="done", activity="none", detail="Finished", since=T0 - 50)
+        self.put(sid(5), state="working", activity="read", detail="Read · a.py", since=T0 - 20, mtime=T0 - 2)
+        self.run_bash("git push", tick(T0 - 60))
+        doc = self.status()
+        self.assertEqual(self.listed(doc), [sid(1), sid(3), sid(2), sid(5), sid(4)])
+        self.assertEqual([s["state"] for s in doc["sessions"]], ["waiting", "waiting", "working", "working", "done"])
+        self.assertEqual([s["rank"] for s in doc["sessions"]], [5, 5, 3, 3, 2])
+        self.assertEqual((doc["most_urgent"], doc["waiting"]), ("waiting", 2))
+        self.assertEqual([s.get("state_source") for s in doc["sessions"]], [None, None, "inferred", None, None])
+
+    def test_when_every_prompt_is_approved_nothing_is_waiting(self):
+        self.ask("make", since=T0 - 300, sid_=sid(1))
+        self.proc.add(5001, tick(T0 - 60), parent=SPID, args=wrapper("make"))
+        self.put(sid(2), state="done", activity="none", detail="Finished", since=T0 - 50)
+        doc = self.status()
+        self.assertEqual((doc["most_urgent"], doc["waiting"]), ("working", 0))
+        self.assertEqual(self.listed(doc), [sid(1), sid(2)])
+
+    def test_sessions_with_nothing_to_infer_have_exactly_the_old_keys(self):
+        written = self.put(state="working", activity="read", detail="Read · a.py", since=T0 - 20, mtime=T0 - 2)
+        got = self.one()
+        self.assertEqual(set(got), set(written) | {"station", "rank", "age_s"})
+
+    # --- a tool that was interrupted ---
+
+    def test_a_bash_tool_whose_command_is_gone_shows_as_idle(self):
+        written = self.busy()
+        got = self.one()
+        self.assertEqual((got["state"], got["activity"], got["station"], got["rank"]), ("idle", "none", "idle", 0))
+        self.assertEqual((got["state_source"], got["hook_state"], got["inferred"]), ("inferred", "working", "interrupted"))
+        self.assertEqual(got["detail"], "Bash · sleep 40")
+        self.assertEqual(json.loads((self.sessions / f"{SID}.json").read_text()), written)
+        doc = self.status()
+        self.assertEqual((doc["most_urgent"], doc["waiting"]), ("idle", 0))
+
+    def test_the_command_has_a_minute_to_show_up(self):
+        for mtime, state in ((T0 - 59, "working"), (T0 - 60, "idle"), (T0 - 3000, "idle")):
+            with self.subTest(silent_for=T0 - mtime):
+                self.busy(mtime=mtime)
+                got = self.one()
+                self.assertEqual(got["state"], state)
+                if state == "working":
+                    self.assertUnchanged(got, "working")
+
+    def test_a_running_command_means_the_tool_is_not_interrupted(self):
+        self.busy(mtime=T0 - 5000)
+        self.run_bash("sleep 40", tick(T0 - 800))
+        self.assertUnchanged(self.one(), "working")
+        # whatever the command is: any child of this turn is a sign of life (Claude Code may word its wrapper differently)
+        self.proc.remove(5001)
+        self.proc.add(5002, tick(T0 - 800), parent=SPID, comm="python3", args=["python3", "slow.py"])
+        self.assertUnchanged(self.one(), "working")
+
+    def test_children_from_before_the_turn_are_not_signs_of_life(self):
+        self.busy(turn_started=T0 - 900)
+        self.proc.add(5001, tick(T0 - 3000), parent=SPID, comm="node", args=["node", "dev-server.js"])
+        self.assertEqual(self.one()["state"], "idle")
+        # two seconds of room around the second the turn started in
+        for start, state in ((tick(T0 - 902) - 1, "idle"), (tick(T0 - 902), "working"), (tick(T0 - 900), "working")):
+            with self.subTest(start=start - tick(T0 - 900)):
+                self.proc.add(5001, start, parent=SPID, comm="sleep", args=["sleep", "9"])
+                self.assertEqual(self.one()["state"], state)
+
+    def test_a_shell_from_before_the_turn_leaves_the_session_as_it_is(self):
+        # it may be a background command, or a shell Claude Code keeps for its commands (a version that runs them there
+        # would never start one per command): there is no telling that the tool is not running in it
+        self.busy(turn_started=T0 - 900)
+        for comm in ("zsh", "bash", "sh", "fish", "dash"):
+            with self.subTest(comm=comm):
+                self.proc.add(5001, tick(T0 - 3000), parent=SPID, comm=comm, args=[f"/usr/bin/{comm}", "-l"])
+                self.assertUnchanged(self.one(), "working")
+        # a program that is not a shell is not that
+        self.proc.add(5001, tick(T0 - 3000), parent=SPID, comm="python3", args=["python3", "server.py"])
+        self.assertEqual(self.one()["state"], "idle")
+
+    def test_a_dead_shell_from_before_the_turn_does_not_count(self):
+        self.busy()
+        self.proc.add(5001, tick(T0 - 3000), parent=SPID, comm="zsh", state="Z")
+        self.assertEqual(self.one()["state"], "idle")
+
+    def test_a_dead_child_is_not_a_sign_of_life(self):
+        self.busy()
+        self.proc.add(5001, tick(T0 - 100), parent=SPID, state="Z")
+        self.assertEqual(self.one()["state"], "idle")
+        self.proc.add(5002, tick(T0 - 100), parent=SPID, state="X")
+        self.assertEqual(self.one()["state"], "idle")
+        self.proc.add(5003, tick(T0 - 100), parent=SPID, state="T")   # stopped is still alive
+        self.assertEqual(self.one()["state"], "working")
+
+    def test_a_grandchild_is_not_a_sign_of_life(self):
+        self.busy()
+        self.proc.add(5001, tick(T0 - 100), parent=MCP_PID, comm="sleep")
+        self.assertEqual(self.one()["state"], "idle")
+
+    def test_no_flip_when_the_picture_is_incomplete(self):
+        root = self.proc.root
+        for label, change in (
+            ("no turn_started", lambda: self.busy(turn_started=None)),
+            ("a turn from the future", lambda: self.busy(turn_started=T0 + 500)),
+            ("no list of children", lambda: (self.busy(), (root / str(SPID) / "task" / str(SPID) / "children").unlink())),
+            ("no uptime", lambda: (self.busy(), (root / "uptime").unlink())),
+            ("a file written in the future", lambda: self.busy(mtime=T0 + 30)),
+            ("subagents running", lambda: self.busy(subagents=1, subagent_ids=["a1"], subagent_started=[T0 - 120])),
+            ("a Stop waiting for subagents", lambda: self.busy(stop_pending=True)),
+        ):
+            with self.subTest(label):
+                self.reset()
+                change()
+                got = self.one()
+                self.assertEqual(got["state"], "working")
+                self.assertNotIn("state_source", got)
+                self.assertNotIn("inferred", got)
+
+    def test_only_a_bash_tool_in_flight_is_judged_by_its_command(self):
+        # a tool that starts no process of its own may take as long as it likes
+        for detail, activity in (("Read · a.py", "read"), ("Edit · a.py", "write"), ("WebFetch · https://example.org/", "web"),
+                                 ("mcp__render__generate · portrait", "bash"), ("Agent · survey the tests", "bash"),
+                                 ("Thinking", "think"), ("Bashful · x", "bash"), ("BashOutput · 3", "bash")):
+            with self.subTest(detail=detail):
+                self.busy(detail=detail, activity=activity, mtime=T0 - 300)
+                self.assertEqual(self.one()["state"], "working")
+
+    def test_only_a_working_session_is_ever_inferred_idle(self):
+        for state in ("waiting", "done", "error", "ready"):
+            with self.subTest(state=state):
+                self.put(state=state, activity="bash", detail="Bash · sleep 40", since=T0 - 300, turn_started=T0 - 300,
+                         mtime=T0 - 300)
+                self.assertUnchanged(self.one(), state)
+
+    # --- a session that has gone quiet ---
+
+    def test_a_quiet_working_session_is_marked_but_not_changed(self):
+        for detail, activity in (("Thinking", "think"), ("Read · a.py", "read"), ("Edit · a.py", "write"),
+                                 ("WebFetch · https://example.org/", "web"), ("waiting on 2 subagents", "think")):
+            for mtime, stale in ((T0 - 599, False), (T0 - 600, True), (T0 - 7000, True)):
+                with self.subTest(detail=detail, silent_for=T0 - mtime):
+                    self.busy(detail=detail, activity=activity, mtime=mtime)
+                    got = self.one()
+                    self.assertEqual(got["state"], "working")
+                    self.assertNotIn("state_source", got)
+                    self.assertNotIn("inferred", got)
+                    if stale:
+                        self.assertEqual((got["stale"], got["stale_s"]), (True, T0 - mtime))
+                    else:
+                        self.assertNotIn("stale", got)
+                        self.assertNotIn("stale_s", got)
+
+    def test_a_marked_session_keeps_its_rank_and_place(self):
+        self.busy(detail="Thinking", activity="think", mtime=T0 - 900)
+        self.put(sid(2), state="working", activity="read", detail="Read · a.py", since=T0 - 5, mtime=T0 - 1)
+        doc = self.status()
+        self.assertEqual(self.listed(doc), [SID, sid(2)])
+        self.assertEqual([s["rank"] for s in doc["sessions"]], [3, 3])
+        self.assertEqual([s.get("stale") for s in doc["sessions"]], [True, None])
+
+    def test_a_session_waiting_on_subagents_that_never_stop_is_marked(self):
+        # the lead's Stop came while a subagent ran, then Esc: the hook keeps `working` until the subagent's two hours are up
+        self.busy(detail="waiting on 1 subagent", activity="think", mtime=T0 - 1500, subagents=1, subagent_ids=["a1"],
+                  subagent_started=[T0 - 1600], stop_pending=True)
+        got = self.one()
+        self.assertEqual((got["state"], got["station"], got["stale"], got["stale_s"]), ("working", "meeting", True, 1500))
+
+    def test_a_tool_that_may_run_a_long_time_is_marked_only_after_an_hour(self):
+        for mtime, stale in ((T0 - 3599, False), (T0 - 3600, True)):
+            with self.subTest(silent_for=T0 - mtime):
+                self.busy(detail="mcp__render__generate · portrait", activity="bash", mtime=mtime)
+                got = self.one()
+                self.assertEqual(got["state"], "working")
+                self.assertEqual(got.get("stale", False), stale)
+
+    def test_a_child_of_this_turn_keeps_a_session_from_being_marked(self):
+        self.busy(detail="Thinking", activity="think", mtime=T0 - 900)
+        self.run_bash("npm run dev", tick(T0 - 800))
+        self.assertUnchanged(self.one(), "working")
+
+    def test_a_long_running_command_is_never_marked(self):
+        self.busy(mtime=T0 - 20_000, since=T0 - 20_000, turn_started=T0 - 20_000)
+        self.run_bash("sleep 40", tick(T0 - 19_990))
+        self.assertUnchanged(self.one(), "working")
+
+    def test_the_marker_needs_the_whole_picture(self):
+        root = self.proc.root
+        for label, change in (
+            ("no turn_started", lambda: self.busy(detail="Thinking", activity="think", mtime=T0 - 900, turn_started=None)),
+            ("a file written in the future", lambda: self.busy(detail="Thinking", activity="think", mtime=T0 + 30)),
+            ("no list of children", lambda: (self.busy(detail="Thinking", activity="think", mtime=T0 - 900),
+                                             (root / str(SPID) / "task" / str(SPID) / "children").unlink())),
+            ("no uptime", lambda: (self.busy(detail="Thinking", activity="think", mtime=T0 - 900), (root / "uptime").unlink())),
+        ):
+            with self.subTest(label):
+                self.reset()
+                change()
+                self.assertUnchanged(self.one(), "working")
+
+    def test_the_status_script_itself_is_not_a_child_of_the_session(self):
+        # the real /proc, the real clock: this very process is the session's, and clawd-status runs as its only child
+        now = int(time.time())
+        self.write_session(state="working", activity="think", detail="Thinking", since=now - 5000, turn_started=now - 5000)
+        os.utime(self.sessions / f"{SID}.json", (now - 5000, now - 5000))
+        got = self.doc("sessions", now=None)["sessions"][0]
+        self.assertIs(got.get("stale"), True)
+
+    def test_without_a_proc_override_the_real_proc_is_used(self):
+        # a session of this process with a prompt whose command is not running: nothing changes
+        self.write_session(state="waiting", activity="none", detail="Wants to run Bash: git push origin main", since=T0 - 100)
+        self.assertUnchanged(self.doc("sessions")["sessions"][0], "waiting")
+
+    # --- what it costs ---
+
+    def spy_path(self, names):
+        """A PATH folder holding only these tools, each a shim that logs its name and runs the real one."""
+        folder = self.tmp / "spy"
+        folder.mkdir(exist_ok=True)
+        self.spy_log = self.tmp / "spy.log"
+        self.spy_log.unlink(missing_ok=True)
+        for name in names:
+            shim = folder / name
+            shim.write_text(f'#!/bin/bash\necho {name} >> "{self.spy_log}"\nexec {shutil.which(name)} "$@"\n')
+            shim.chmod(0o755)
+        return str(folder)
+
+    def started(self):
+        return self.spy_log.read_text().split() if self.spy_log.exists() else []
+
+    def test_nothing_to_infer_starts_one_jq(self):
+        self.put(sid(1), state="working", activity="bash", detail="Bash · ls", since=T0 - 30, turn_started=T0 - 30)
+        self.put(sid(2), state="waiting", activity="none", detail="Wants to use Edit: a.py", since=T0 - 300)
+        self.put(sid(3), state="done", activity="none", since=T0 - 300)
+        doc = self.doc("sessions", path=self.spy_path(["jq", "stat"]), CLAWD_PROC_DIR=str(self.proc.root))
+        self.assertEqual(self.listed(doc), [sid(2), sid(1), sid(3)])
+        self.assertEqual(self.started(), ["jq"])
+
+    def test_an_approval_needs_jq_twice_and_the_first_time_mkdir(self):
+        self.ask()
+        self.run_bash("git push origin main", tick(T0 - 50))
+        got = self.doc("sessions", path=self.spy_path(["jq", "stat", "mkdir"]), CLAWD_PROC_DIR=str(self.proc.root))["sessions"][0]
+        self.assertEqual(got["state"], "working")
+        self.assertEqual(self.started(), ["jq", "mkdir", "jq"])   # mkdir: the folder of the memory, the first time only
+        got = self.doc("sessions", path=self.spy_path(["jq", "stat", "mkdir"]), CLAWD_PROC_DIR=str(self.proc.root))["sessions"][0]
+        self.assertEqual(got["state"], "working")
+        self.assertEqual(self.started(), ["jq", "jq"])
+        # the same with nothing but jq on the PATH (and no memory: the verdict holds without it)
+        self.forget()
+        got = self.doc("sessions", path=self.bare_path(["jq"]), CLAWD_PROC_DIR=str(self.proc.root))["sessions"][0]
+        self.assertEqual(got["state"], "working")
+
+    def test_a_prompt_that_is_still_open_starts_one_jq(self):
+        self.ask()
+        self.doc("sessions", path=self.spy_path(["jq", "stat"]), CLAWD_PROC_DIR=str(self.proc.root))
+        self.assertEqual(self.started(), ["jq"])
+
+    def test_a_command_that_has_run_a_while_costs_one_stat(self):
+        # more than a minute in the state: the file's time is read, once for all the sessions
+        self.busy(mtime=T0 - 5)
+        self.run_bash("sleep 40", tick(T0 - 800))
+        self.put(sid(2), state="working", activity="bash", detail="Bash · ls", since=T0 - 200, turn_started=T0 - 200, mtime=T0 - 3)
+        doc = self.doc("sessions", path=self.spy_path(["jq", "stat"]), CLAWD_PROC_DIR=str(self.proc.root))
+        self.assertEqual([s["state"] for s in doc["sessions"]], ["working", "working"])
+        self.assertEqual(self.started(), ["jq", "stat"])
+
+    def test_a_correction_to_a_quiet_session_costs_a_stat_and_a_second_jq(self):
+        self.busy()
+        doc = self.doc("sessions", path=self.spy_path(["jq", "stat"]), CLAWD_PROC_DIR=str(self.proc.root))
+        self.assertEqual(doc["sessions"][0]["state"], "idle")
+        self.assertEqual(self.started(), ["jq", "stat", "jq"])
+
+    def test_a_quiet_session_needs_only_jq_and_stat(self):
+        self.busy()
+        doc = self.doc("sessions", path=self.bare_path(["jq", "stat"]), CLAWD_PROC_DIR=str(self.proc.root))
+        self.assertEqual(doc["sessions"][0]["state"], "idle")
+
+    def test_without_stat_a_quiet_session_is_left_as_it_is(self):
+        self.busy()
+        doc = self.doc("sessions", path=self.bare_path(["jq"]), CLAWD_PROC_DIR=str(self.proc.root))
+        self.assertUnchanged(doc["sessions"][0], "working")
+
+    def test_a_session_still_young_in_its_state_is_not_stat_ed(self):
+        self.put(state="working", activity="bash", detail="Bash · ls", since=T0 - 59, turn_started=T0 - 59)
+        self.put(sid(2), state="working", activity="think", detail="Thinking", since=T0 - 599, turn_started=T0 - 599)
+        self.put(sid(3), state="working", activity="bash", detail="mcp__render__generate · x", since=T0 - 3599, turn_started=T0 - 3599)
+        self.doc("sessions", path=self.spy_path(["jq", "stat"]), CLAWD_PROC_DIR=str(self.proc.root))
+        self.assertEqual(self.started(), ["jq"])
+
+
 class Services(StatusCase):
     """`clawd-status services`: the entries of services.json, in order, with what the probes say about each."""
 
