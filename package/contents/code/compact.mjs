@@ -53,9 +53,11 @@ export function pickLevel(spec, avail) {
     });
   }
   // the first level with room for an opened row too; else (a small screen) the first that fits with every row closed, and the list
-  // takes what room is left when a row opens; else the smallest
+  // takes what room is left when a row opens: the most compact level that fits, scanning from the last; else the smallest. (This keeps the
+  // choice monotonic: more room never gives a more compact level. The first roomy level only moves toward the first as the room grows, and
+  // a level that is merely the first to fit would not: a more compact level can turn roomy before a less compact one does.)
   for (let i = 0; i < all.length; i++) if (all[i].roomy) return all[i];
-  for (let i = 0; i < all.length; i++) if (all[i].fits) return all[i];
+  for (let i = all.length - 1; i >= 0; i--) if (all[i].fits) return all[i];
   return all[all.length - 1];
 }
 

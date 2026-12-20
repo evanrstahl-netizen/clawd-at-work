@@ -136,7 +136,13 @@ Item {
             }
         }
     }
-    onSelectedIdChanged: Qt.callLater(revealSelected)
+    // the view follows the opened row only for a moment after it opens (the row grows as its parts arrive); after that the user's scrolling
+    // is theirs: ListView changes its contentHeight as it makes delegates while one scrolls, and that must not pull the view back
+    property double revealUntil: 0
+    onSelectedIdChanged: {
+        revealUntil = Date.now() + 600;
+        Qt.callLater(revealSelected);
+    }
 
     function toggleMenu() {
         if (menuOpen) {
@@ -366,9 +372,9 @@ Item {
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             // (the list got its room after the row opened, or the row grew: the view follows)
-            onHeightChanged: if (popup.selectedId !== "") Qt.callLater(popup.revealSelected)
+            onHeightChanged: if (popup.selectedId !== "" && Date.now() < popup.revealUntil) Qt.callLater(popup.revealSelected)
             // (the row opens a moment after it is selected, and its height grows then)
-            onContentHeightChanged: if (popup.selectedId !== "") Qt.callLater(popup.revealSelected)
+            onContentHeightChanged: if (popup.selectedId !== "" && Date.now() < popup.revealUntil) Qt.callLater(popup.revealSelected)
 
             QQC2.ScrollBar.vertical: QQC2.ScrollBar {
                 policy: list.contentHeight > list.height ? QQC2.ScrollBar.AlwaysOn : QQC2.ScrollBar.AlwaysOff
@@ -376,7 +382,8 @@ Item {
 
             delegate: SessionRow {
                 id: sessionRow
-                width: ListView.view.width
+                // with the scroll bar showing the rows end a theme gap before it: the state column does not run under it
+                width: ListView.view.width - (list.contentHeight > list.height ? 2 * Theme.gaps.small : 0)
                 expanded: popup.selectedId === sessionRow.sid
                 historyEntry: popup.backend ? popup.backend.entryOf(sessionRow.sid) : null
                 historyNow: popup.backend ? popup.backend.historyNow : 0
@@ -412,7 +419,7 @@ Item {
             objectName: "usageFooter"
             Layout.fillWidth: true
             // the line is there (empty) from the first frame while usage is on and there are sessions, so the numbers coming move nothing
-            reserved: popup.backend ? popup.backend.usage.shown && popup.backend.sessions.length > 0 : false
+            reserved: popup.backend ? popup.backend.usage.shown : false   // (not only with sessions: the level the popup is in must not change when the first one appears)
             segments: popup.backend ? popup.backend.usage.segments : []
         }
 

@@ -601,6 +601,34 @@ Item {
             compare(named("stationLabel").length, one("office").style.labels.length);
         }
 
+        // with a row open, the list scrolls freely (ListView changes its contentHeight as it makes delegates, which must not pull it back), and
+        // an agent arriving in the opened row later does not move the view
+        function test_with_a_row_open_the_list_scrolls_freely_and_a_late_agent_does_not_move_the_view() {
+            popup.availableWidth = 1366;
+            popup.availableHeight = 724;
+            config.officeStyle = "classic";
+            const many = [];
+            for (let i = 0; i < 12; i++) many.push(session("w" + i, "project-" + i, "working", "think"));
+            show(many, "w3");
+            wait(900);                                             // past the moment the view follows the row
+            const list = one("sessionList");
+            verify(list.contentHeight > list.height, "the list scrolls");
+            const seen = [];
+            for (let k = 0; k < 6; k++) {
+                list.contentY = Math.max(0, list.contentY - 20 * (k % 2 === 0 ? 1 : -1) + 15 * k);
+                wait(120);
+                seen.push(list.contentY);
+            }
+            const before = list.contentY;
+            wait(300);
+            compare(list.contentY, before, "the view stays where the user left it (" + seen.join(", ") + ")");
+            verify(seen[seen.length - 1] !== seen[seen.length - 2] || seen[1] !== seen[0], "the view moved with the scrolling: " + seen.join(", "));
+            // an agent arrives in the opened row (the poll changes the sessions; the model of the rows is updated in place, not cleared)
+            fake.sessions = many.map(function (s, i) { return i === 3 ? withAgents(s, [["read"], ["bash"]]) : s; });
+            wait(300);
+            compare(list.contentY, before, "an arriving agent does not move the view");
+        }
+
         function test_below_zoom_1_every_click_box_stays_inside_the_scene_with_its_whole_tag_strip() {
             popup.availableWidth = 1366;
             popup.availableHeight = 724;
@@ -628,13 +656,14 @@ Item {
                 for (const id of root.styleIds) {
                     config.officeStyle = id;
                     fake.entries = { m1: tc.threeSegmentsFor("m1") };
+                    show(root.stressScene, "");          // (a row that stays selected across a change of style is not scrolled again)
                     show(root.stressScene, "m1");
                     wait(300);
                     const where = id + " " + label + " zoom " + popup.zoom;
                     const list = one("sessionList");
                     const headers = named("rowHeader");
                     verify(headers.length >= 4, where + ": rows");
-                    const row = headers[0].parent;
+                    const row = headers.filter(function (h) { return h.parent.sid === "m1"; })[0].parent;
                     verify(row.expanded, where + ": the row is open");
                     // the header: its parts side by side, none over another, all inside the row
                     const parts = ["rowDot", "rowProject", "rowAccount", "rowDetail", "rowAgentCount", "rowContext", "rowState"].map(function (n) {
@@ -656,7 +685,7 @@ Item {
                         const p = f[0].mapToItem(row, 0, 0);
                         return { n: n, y0: p.y, y1: p.y + f[0].height, x0: p.x, x1: p.x + f[0].width };
                     });
-                    let top = headers[0].height;
+                    let top = row.children.length > 0 ? collect(row, function (it) { return it.objectName === "rowHeader"; })[0].height : 0;
                     for (const o of order) {
                         verify(o.y0 >= top - 0.5, where + ": " + o.n + " starts at " + o.y0 + ", the part above ends at " + top);
                         verify(o.x0 >= 0 && o.x1 <= row.width + 0.5, where + ": " + o.n + " is outside the row sideways");

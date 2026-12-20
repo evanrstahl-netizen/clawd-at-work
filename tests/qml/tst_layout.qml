@@ -1412,7 +1412,11 @@ Item {
             wait(50);
             compare(popup.implicitHeight, before);
             show([]);
+            compare(footer.visible, true, "reserved while usage is on even with no session: the popup's level must not change when the first one appears");
+            fake.usage.shown = false;
+            wait(30);
             compare(footer.visible, false);
+            fake.usage.shown = true;
         }
 
         function test_the_totals_line_does_not_move_the_header_or_cut_it() {

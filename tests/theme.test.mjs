@@ -96,7 +96,7 @@ test('the timeline strip: a thin bar, a narrowest segment, and every state colou
 });
 
 test('the columns of the session list and of the Recently finished list come from the theme, and fit in the scene', () => {
-  assert.deepEqual([sizes.colProject, sizes.colAccount, sizes.colState], [150, 70, 72]);
+  assert.deepEqual([sizes.colProject, sizes.colAccount, sizes.colState], [150, 66, 72]);
   assert.ok(Number.isInteger(sizes.recentRows) && sizes.recentRows >= 3);
   // the Recently finished row: a dot, the project, the account, the state (what is left), the total and the end, five gaps, two paddings
   const fixed = 2 * gaps.large + sizes.dot + sizes.colProject + sizes.colAccount + sizes.colTotal + sizes.colEnded + 5 * gaps.large;

@@ -92,10 +92,10 @@ test('servicesSummary says how many run and how many are stopped', () => {
   assert.equal(servicesSummary(0, 0), '');
 });
 
-test('on a small screen with no room for an opened row, the first level that fits with every row closed is taken', () => {
+test('on a small screen with no room for an opened row, the most compact level that fits with every row closed is taken (the last one: the list takes the room that is left)', () => {
   const h3 = SPEC.chrome + 200 + SPEC.list.compact + 44;
   const p = pickLevel(SPEC, { width: 3000, height: h3 + 10 + FRAME_MARGIN });
-  assert.deepEqual([p.index, p.zoom, p.fits, p.roomy], [3, 0.5, true, false]);
+  assert.deepEqual([p.index, p.zoom, p.fits, p.roomy], [4, 0.5, true, false]);
   const roomy = pickLevel(SPEC, { width: 3000, height: h3 + OPEN_ROW[3] + FRAME_MARGIN });
   assert.deepEqual([roomy.index, roomy.roomy], [3, true]);
   // an earlier level that is roomy beats a later one: the order is the order of giving up
@@ -114,4 +114,32 @@ test('the popup is never narrower than its minimum content width, and a smaller 
   assert.deepEqual([none.zoom, none.fits], [0.5, false]);
   // without the key nothing is added
   assert.equal(pickLevel(SPEC, { width: 3000, height: SPEC.chrome + 400 + SPEC.list.compact + 44 + OPEN_ROW[1] + FRAME_MARGIN }).width, 852);
+});
+
+test('the level never gets more compact as the room grows: a sweep of heights and widths in every style, usage on and off', async () => {
+  const { STYLES, STYLE_ORDER } = await import('../package/contents/code/styles.mjs');
+  for (const id of STYLE_ORDER) {
+    const st = STYLES[id];
+    for (const footer of [0, 22]) {
+      const spec = { ...SPEC, officeWidth: st.width, officeHeight: st.height, chrome: SPEC.chrome + footer, list: { ...SPEC.list, tight: SPEC.list.compact - 50 } };
+      let last = -1;
+      for (let h = 300; h <= 2200; h += 4) {
+        const index = pickLevel(spec, { width: 3000, height: h }).index;
+        assert.ok(last < 0 || index <= last, `${id} footer ${footer}: at height ${h} the level went from ${last} to ${index}`);
+        last = index;
+      }
+      last = -1;
+      for (let w = 400; w <= 2400; w += 4) {
+        const index = pickLevel(spec, { width: w, height: 3000 }).index;
+        assert.ok(last < 0 || index <= last, `${id} footer ${footer}: at width ${w} the level went from ${last} to ${index}`);
+        last = index;
+      }
+      last = -1;
+      for (let h = 300; h <= 1300; h += 10) { // and with both growing together (a screen size)
+        const index = pickLevel(spec, { width: Math.round(h * 16 / 9), height: h }).index;
+        assert.ok(last < 0 || index <= last, `${id} footer ${footer}: at ${h} (16:9) the level went from ${last} to ${index}`);
+        last = index;
+      }
+    }
+  }
 });

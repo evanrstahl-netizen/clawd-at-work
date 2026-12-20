@@ -85,7 +85,7 @@ export const sizes = {
   recentRows: 4,  // how many of them show before the list scrolls
   // the columns of a session row and of a Recently finished row, which share the first three (the dot, then these)
   colProject: 150,
-  colAccount: 70,
+  colAccount: 66,
   colState: 72,   // a session row's state and age
   colContext: 64, // a session row's context meter ("62% ctx" over a thin bar), between the detail and the state
   meter: 3,       // the height of that bar

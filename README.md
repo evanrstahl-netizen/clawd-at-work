@@ -275,9 +275,9 @@ opened). Measured with four sessions and three services and the tokens line (usa
 panel: Classic 852 x 777 and Wide 1312 x 777 stay at their size and only get the short list and the folded Services line; Open plan
 (812 x 797) and Two floors (732 x 881) go to 0.75, because with the tokens line reserved neither has room for an opened row at full size;
 their natural heights, with six rows and Services open, are 1168, 1008, 1008 and 1280. On a 1366 x 768 screen every room is drawn at
-0.5, in a popup 732 px wide (Open plan 657 tall, Classic 577, Wide 577, Two floors 667, with two rows in its list: the last
-resort); an opened row scrolls into view in the room that is left, its buttons showing. In a row, at the narrowest popup (700 px)
-the columns are the project 150 (with its chip), the account 70, the detail 182 (what is left), the agent count 56, the context
+0.5, in a popup 732 px wide (Open plan 611 tall and Two floors 667, each with two rows in the list: the last resort; Classic 577 and
+Wide 577); an opened row scrolls into view in the room that is left, its buttons showing. In a row, at the narrowest popup (700 px)
+the columns are the project 150 (with its chip), the account 66, the detail 186 (what is left; 182 with the scroll bar showing), the agent count 56, the context
 meter 64 and the state 72; wider popups give the detail the rest (Classic 302 px, Two floors 354, Open plan 522, Wide 762).
 
 ![The default style on a 1920 x 1080 screen: the office at 0.75, a short list and a folded Services line](docs/images/compact.png)

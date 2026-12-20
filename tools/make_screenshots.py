@@ -537,10 +537,11 @@ def scene_usage(stage, qml):
             ("usage-closed-raw", "list", "footer", "The context of each session as a meter, and the tokens of each account under the list"),
             ("usage-open-raw", "list2", "footer2", "An opened row: its timeline, then how its tokens split")):
         matte(stage.out / raw, stage.out / f"{raw}.png")
-        _, top, _, _ = geometry(log, list_name)
+        lx, top, lw, _ = geometry(log, list_name)
         _, y, _, h = geometry(log, footer_name)
         part = stage.root / f"{raw}-part.png"
-        magick(stage.out / f"{raw}.png", "-crop", f"852x{y + h - top + 20}+0+{top - 8}", "+repage", "-background", "#ffffff00",
+        # the popup is as wide as its office (the list sits one margin in from each side), so the crop is the list and its margins
+        magick(stage.out / f"{raw}.png", "-crop", f"{int(round(2 * lx + lw))}x{int(round(y + h - top + 20))}+0+{int(round(top - 8))}", "+repage", "-background", "#ffffff00",
                "-gravity", "North", "-splice", "0x30", "-font", font, "-fill", "#7d8590", "-pointsize", "14", "-annotate", "+0+4", caption, part)
         parts.append(part)
     magick(*parts, "-append", "+repage", IMAGES / "usage.png")

@@ -1031,7 +1031,7 @@ rows and Services folded; the same with the office at 0.75; at 0.5; at 0.5 with 
 tokens line reserved) is worked out from the heights of its parts, the tokens line (`UsageFooter`) among them while usage is on and there are sessions, and not when it is off (`Popup.qml`'s
 `levelSpec`), and the first level that fits the screen's available area less a 40 px frame margin, **with room for an opened
 session row** (200 px at full size, 80 in compact mode), is taken; on a small screen where none has that room, the first that fits
-with every row closed; else the smallest. **The level is chosen from the screen and the style only**: the spec takes the list at its
+with every row closed; else the smallest. With no level roomy the most compact level that fits is taken (scanning from the last), so that more room never gives a more compact level; `tests/compact.test.mjs` sweeps heights and widths per style, usage on and off. The tokens line is reserved in the spec whenever usage is on, with or without sessions, so the level does not change when the first session appears. **The level is chosen from the screen and the style only**: the spec takes the list at its
 full row count and the Recently finished line closed whatever they hold, so opening a row, the Recently finished list or the
 Services section, or a different number of sessions, never changes the zoom (the lists scroll: in compact mode the Recently
 finished list shows two rows, and an open session row gets the room that is left). An opened row scrolls into view (`revealSelected`): all of it when it fits the list, its end, with the buttons, when it is taller. The popup's content is at least
